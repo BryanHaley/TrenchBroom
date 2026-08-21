@@ -1,0 +1,44 @@
+{
+ "version": 1,
+ "collection": "demo",
+ "source": "demo.rmf",
+ "credit": "Test fixture",
+ "license": "n/a",
+ "map_format": "Valve",
+ "prefab_count": 2,
+ "categories": ["Crates & Containers", "Doors"],
+ "prefabs": [
+  {
+   "id": "demo-wooden-crate",
+   "key": "aaaaaaaa",
+   "name": "wooden crate",
+   "category": "Crates & Containers",
+   "description": "A crate that breaks into wood.",
+   "tags": ["crate", "breakable", "wood", "small"],
+   "size": [64, 64, 64],
+   "bounds": {"min": [0, 0, 0], "max": [64, 64, 64]},
+   "brush_count": 1,
+   "entity_count": 1,
+   "entities": {"func_breakable": 1},
+   "materials": ["wood"],
+   "textures": ["CRATE13"],
+   "geometry": "geometry/demo-wooden-crate.map"
+  },
+  {
+   "id": "demo-sliding-door",
+   "key": "bbbbbbbb",
+   "name": "sliding door",
+   "category": "Doors",
+   "description": "A door that slides open.",
+   "tags": ["door", "sliding", "medium"],
+   "size": [16, 96, 144],
+   "bounds": {"min": [0, 0, 0], "max": [16, 96, 144]},
+   "brush_count": 1,
+   "entity_count": 1,
+   "entities": {"func_door": 1},
+   "materials": [],
+   "textures": ["C1A0B_DR1"],
+   "geometry": "geometry/demo-sliding-door.map"
+  }
+ ]
+}

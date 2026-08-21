@@ -32,6 +32,14 @@
   - Identify edge cases or exception handling that lack test coverage.
 - **Reference coverage in commit messages**: When submitting test improvements motivated by coverage analysis, mention that coverage-guided testing was used to identify gaps.
 
+## Driving the editor (MCP)
+
+- TrenchBroom can be driven from an MCP client. Start it with `--mcp-port 24380` (or `TB_MCP_PORT`) and point the client at `tools/trenchbroom-mcp/trenchbroom_mcp.py`; the repository's `.mcp.json` already wires this up for Claude Code.
+- The in-process command server lives in `/lib/TbMcpLib`. Commands are registered in the `McpCommands*.cpp` modules and share one vocabulary with the MCP tool names and `mcp.batch`, so a new command only has to be added once, in `McpCommandRegistry`.
+- Prefer editing maps through these commands over rewriting `.map` files: edits go through the undo stack and respect the grid, the current layer and the open group.
+- `tools/trenchbroom-mcp/README.md` covers the tools, the wire protocol and the node id lifetime rules.
+- Prefab libraries are built from an editor `.rmf` by `tools/trenchbroom-mcp/extract_prefabs.py` and read at runtime by `McpPrefabLibrary`. Prefab names and descriptions are derived from geometry and entity data, with per-prefab overrides in `tools/trenchbroom-mcp/curation/`; extracted collections live outside the repository, under the user's data directory.
+
 ## Test structure
 - For each compilation unit, tests are usually in one file named tst_<CompilationUnit>.cpp.
 - Prefer one test case per class.

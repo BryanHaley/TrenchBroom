@@ -1,0 +1,1249 @@
+#!/usr/bin/env python3
+"""MCP bridge to a running TrenchBroom instance.
+
+TrenchBroom exposes a line-oriented JSON command server on the loopback interface when
+it is started with --mcp-port. This script speaks MCP over stdio on one side and that
+command protocol on the other, so an agent can build levels through the editor instead of
+editing .map files by hand.
+
+Only the Python standard library is used, so there is nothing to install.
+
+Usage:
+    trenchbroom_mcp.py [--port N] [--host H]
+    trenchbroom_mcp.py --selftest      # check that TrenchBroom is reachable
+
+Port resolution order: --port, $TB_MCP_PORT, the port file TrenchBroom writes to the
+system temp directory, then the default (24380).
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any
+
+SERVER_NAME = "trenchbroom"
+SERVER_VERSION = "1.0.0"
+DEFAULT_PORT = 24380
+PORT_FILE = Path(tempfile.gettempdir()) / "trenchbroom-mcp.port"
+
+SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+
+
+# --------------------------------------------------------------------------------------
+# Schema fragments
+# --------------------------------------------------------------------------------------
+
+# Deliberately undescribed: the description would be repeated ~80 times across the tool
+# catalog, so the coordinate convention is stated once in the server instructions instead.
+VEC3 = {
+    "type": "array",
+    "items": {"type": "number"},
+    "minItems": 3,
+    "maxItems": 3,
+}
+
+VEC2 = {
+    "type": "array",
+    "items": {"type": "number"},
+    "minItems": 2,
+    "maxItems": 2,
+}
+
+BOUNDS = {
+    "type": "object",
+    "description": (
+        "An axis-aligned box, given as {min, max}, {origin, size} or {center, size}."
+    ),
+    "properties": {
+        "min": VEC3,
+        "max": VEC3,
+        "origin": VEC3,
+        "center": VEC3,
+        "size": VEC3,
+    },
+}
+
+DETAIL = {
+    "type": "string",
+    "enum": ["summary", "standard", "full"],
+    "description": (
+        "How much to return per node. 'summary' is id/type/bounds, 'standard' adds entity"
+        " properties and face materials, 'full' adds every vertex."
+    ),
+}
+
+MATERIALS = {
+    "type": "object",
+    "description": "Materials per surface. Any omitted key falls back to 'default'.",
+    "properties": {
+        "default": {"type": "string"},
+        "wall": {"type": "string"},
+        "floor": {"type": "string"},
+        "ceiling": {"type": "string"},
+        "trim": {"type": "string"},
+    },
+}
+
+NODE_FILTER = {
+    "type": {
+        "type": "array",
+        "items": {
+            "type": "string",
+            "enum": ["world", "layer", "group", "entity", "brush", "patch"],
+        },
+        "description": "Restrict to these node types.",
+    },
+    "classname": {
+        "type": "string",
+        "description": "Entity classname, case-insensitive glob, e.g. 'func_*'.",
+    },
+    "material": {
+        "type": "string",
+        "description": "Matches brushes with any face using this material (glob).",
+    },
+    "name": {"type": "string", "description": "Node name, case-insensitive glob."},
+    "layer": {"type": "string", "description": "Layer name (glob)."},
+    "selected": {"type": "boolean", "description": "Only selected / only unselected."},
+    "property": {
+        "type": "object",
+        "description": "Entities carrying this property (value is an optional glob).",
+        "properties": {"key": {"type": "string"}, "value": {"type": "string"}},
+        "required": ["key"],
+    },
+    "within": dict(BOUNDS, description="Only nodes fully inside this box."),
+    "touching": dict(BOUNDS, description="Only nodes intersecting this box."),
+    "near": {
+        "type": "object",
+        "description": "Only nodes whose bounds come within 'radius' of 'point'.",
+        "properties": {"point": VEC3, "radius": {"type": "number"}},
+        "required": ["point", "radius"],
+    },
+    "visible_only": {"type": "boolean", "description": "Skip hidden nodes."},
+}
+
+
+def tool(name: str, command: str, description: str, properties: dict, required=None):
+    return {
+        "name": name,
+        "command": command,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required or [],
+            "additionalProperties": False,
+        },
+    }
+
+
+TOOLS: list[dict[str, Any]] = [
+    # ---- session ---------------------------------------------------------------------
+    tool(
+        "map_status",
+        "map.status",
+        "Overview of the open map: file, format, game, grid, node counts, selection and "
+        "undo state. Cheap; call it first when you do not know what is loaded.",
+        {},
+    ),
+    tool(
+        "map_save",
+        "map.save",
+        "Save the map, optionally to a new path.",
+        {"path": {"type": "string", "description": "Save as this file instead."}},
+    ),
+    tool(
+        "map_undo",
+        "map.undo",
+        "Undo the last edit. A whole tb_batch or build_* call undoes as one step.",
+        {"count": {"type": "integer", "minimum": 1}},
+    ),
+    tool(
+        "map_redo",
+        "map.redo",
+        "Redo the last undone edit.",
+        {"count": {"type": "integer", "minimum": 1}},
+    ),
+    tool(
+        "map_grid",
+        "map.grid",
+        "Read or set the grid. Size is a power-of-two exponent (4 = 16 units). The grid "
+        "also sets the wall thickness used by CSG hollow.",
+        {
+            "size": {"type": "integer", "minimum": -3, "maximum": 8},
+            "snap": {"type": "boolean"},
+        },
+    ),
+    tool(
+        "map_material",
+        "map.material",
+        "Read or set the material applied to newly created brushes.",
+        {"name": {"type": "string"}},
+    ),
+    tool(
+        "map_layers",
+        "map.layers",
+        "List, create, rename, hide or isolate layers, or move the selection to one.",
+        {
+            "action": {
+                "type": "string",
+                "enum": [
+                    "list",
+                    "create",
+                    "rename",
+                    "set_current",
+                    "move_selection",
+                    "hide",
+                    "show",
+                    "isolate",
+                    "omit_from_export",
+                ],
+            },
+            "name": {"type": "string"},
+            "layer": {"type": "string", "description": "Target layer by name."},
+            "id": {"type": "integer", "description": "Target layer by node id."},
+            "value": {"type": "boolean"},
+            "set_current": {"type": "boolean"},
+        },
+    ),
+    tool(
+        "map_groups",
+        "map.groups",
+        "Group or ungroup the selection, open/close a group, or work with linked groups.",
+        {
+            "action": {
+                "type": "string",
+                "enum": [
+                    "create",
+                    "ungroup",
+                    "open",
+                    "close",
+                    "rename",
+                    "linked_duplicate",
+                    "separate",
+                ],
+            },
+            "name": {"type": "string"},
+            "id": {"type": "integer", "description": "Group node id, for open."},
+        },
+        ["action"],
+    ),
+    tool(
+        "map_visibility",
+        "map.visibility",
+        "Hide, isolate, show, lock or unlock nodes. Defaults to the selection.",
+        {
+            "action": {
+                "type": "string",
+                "enum": [
+                    "hide",
+                    "isolate",
+                    "show_all",
+                    "reset",
+                    "lock",
+                    "unlock",
+                    "reset_lock",
+                ],
+            },
+            "ids": {"type": "array", "items": {"type": "integer"}},
+        },
+        ["action"],
+    ),
+    # ---- inspection ------------------------------------------------------------------
+    tool(
+        "query_nodes",
+        "query.nodes",
+        "Find nodes by type, classname, material, name, layer, property or position. "
+        "This is the main way to look at a map without rendering it. Node ids returned "
+        "here are what every other tool takes.",
+        dict(
+            NODE_FILTER,
+            detail=DETAIL,
+            offset={"type": "integer", "minimum": 0},
+            limit={"type": "integer", "minimum": 0, "description": "0 means no limit."},
+        ),
+    ),
+    tool(
+        "query_node",
+        "query.node",
+        "Full detail for specific nodes: entity properties plus every brush face with "
+        "its material, plane and vertices.",
+        {
+            "id": {"type": "integer"},
+            "ids": {"type": "array", "items": {"type": "integer"}},
+            "detail": DETAIL,
+            "include_children": {"type": "boolean"},
+        },
+    ),
+    tool(
+        "query_selection",
+        "query.selection",
+        "What is selected right now, and its combined bounds.",
+        {"detail": DETAIL},
+    ),
+    tool(
+        "query_materials",
+        "query.materials",
+        "List or search the materials (textures) this map can use. Call before setting "
+        "materials so you use names that actually exist.",
+        {
+            "search": {"type": "string"},
+            "used_only": {"type": "boolean"},
+            "limit": {"type": "integer", "minimum": 0},
+        },
+    ),
+    tool(
+        "query_issues",
+        "query.issues",
+        "Run TrenchBroom's map validators: missing classnames, invalid vertices, empty "
+        "brush entities, objects outside the world bounds and so on.",
+        {"limit": {"type": "integer", "minimum": 0}},
+    ),
+    tool(
+        "query_map_text",
+        "query.map_text",
+        "The exact .map source for the selection or for given nodes. Use when you need "
+        "precise plane definitions or want to check what will be written to disk.",
+        {"ids": {"type": "array", "items": {"type": "integer"}}},
+    ),
+    tool(
+        "query_stats",
+        "query.stats",
+        "Cheap whole-map overview: brush and face counts, and the most used classnames "
+        "and materials.",
+        {"limit": {"type": "integer", "minimum": 0}},
+    ),
+    # ---- FGD / entities --------------------------------------------------------------
+    tool(
+        "fgd_search",
+        "fgd.search",
+        "Search this game's entity definitions by name or description. Use it to find "
+        "the right classname before creating an entity.",
+        {
+            "text": {"type": "string"},
+            "type": {"type": "string", "enum": ["any", "point", "brush"]},
+            "used_only": {"type": "boolean"},
+            "limit": {"type": "integer", "minimum": 0},
+        },
+    ),
+    tool(
+        "fgd_describe",
+        "fgd.describe",
+        "Full FGD detail for a classname: every property with its type, default value, "
+        "choices and spawnflag bits.",
+        {
+            "classname": {
+                "oneOf": [
+                    {"type": "string"},
+                    {"type": "array", "items": {"type": "string"}},
+                ]
+            }
+        },
+        ["classname"],
+    ),
+    tool(
+        "entity_create",
+        "entity.create",
+        "Create a point entity at a position, or turn the selected brushes into a brush "
+        "entity (func_door, trigger_*, ...).",
+        {
+            "classname": {"type": "string"},
+            "origin": dict(VEC3, description="Point entities only."),
+            "properties": {
+                "type": "object",
+                "description": "Key/value pairs applied after creation.",
+                "additionalProperties": {"type": "string"},
+            },
+            "ids": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "Brush entities: the brushes to wrap. Defaults to the "
+                "selection.",
+            },
+            "snap": {"type": "boolean", "description": "Snap origin to grid (default true)."},
+        },
+        ["classname"],
+    ),
+    tool(
+        "entity_properties",
+        "entity.properties",
+        "Set, remove or rename properties, or toggle a spawnflag, on the selected "
+        "entities (or on given ids).",
+        {
+            "action": {"type": "string", "enum": ["set", "remove", "rename", "flag"]},
+            "key": {"type": "string"},
+            "value": {
+                "description": "String value for 'set', boolean for 'flag'.",
+            },
+            "properties": {
+                "type": "object",
+                "description": "Set several keys at once.",
+                "additionalProperties": {"type": "string"},
+            },
+            "keys": {"type": "array", "items": {"type": "string"}},
+            "new_key": {"type": "string"},
+            "flag_index": {"type": "integer", "description": "Spawnflag bit index."},
+            "flag_value": {
+                "type": "integer",
+                "description": "Spawnflag bit value from the FGD (1, 2, 4, ...).",
+            },
+            "ids": {"type": "array", "items": {"type": "integer"}},
+        },
+    ),
+    # ---- selection -------------------------------------------------------------------
+    tool(
+        "select",
+        "select",
+        "Change the selection. Most editing tools act on it. Accepts the same filters as "
+        "query_nodes, plus face selection by material or by facing direction.",
+        dict(
+            NODE_FILTER,
+            action={
+                "type": "string",
+                "enum": [
+                    "all",
+                    "none",
+                    "invert",
+                    "nodes",
+                    "query",
+                    "touching",
+                    "contained",
+                    "siblings",
+                    "faces",
+                    "linked_groups",
+                ],
+            },
+            mode={"type": "string", "enum": ["replace", "add", "remove"]},
+            ids={"type": "array", "items": {"type": "integer"}},
+            bounds=dict(BOUNDS, description="For touching/contained."),
+            remove_originals={"type": "boolean"},
+            faces={
+                "type": "array",
+                "description": "Explicit faces to select.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "brush_id": {"type": "integer"},
+                        "face_index": {"type": "integer"},
+                    },
+                    "required": ["brush_id", "face_index"],
+                },
+            },
+            facing={
+                "type": "string",
+                "enum": [
+                    "up",
+                    "down",
+                    "north",
+                    "south",
+                    "east",
+                    "west",
+                    "+x",
+                    "-x",
+                    "+y",
+                    "-y",
+                    "horizontal",
+                    "side",
+                ],
+                "description": "Select faces of the selected brushes pointing this way - "
+                "'up' gives you every floor, 'side' gives the walls.",
+            },
+            facing_vector=VEC3,
+            tolerance={"type": "number"},
+            from_selection={
+                "type": "boolean",
+                "description": "Convert the selected brushes into a selection of all "
+                "their faces.",
+            },
+            detail=DETAIL,
+        ),
+    ),
+    # ---- geometry --------------------------------------------------------------------
+    tool(
+        "brush_create",
+        "brush.create",
+        "Create brush geometry: a box, cylinder, cone, sphere, arch, or the convex hull "
+        "of a point set. The result is selected.",
+        {
+            "shape": {
+                "type": "string",
+                "enum": [
+                    "cuboid",
+                    "cylinder",
+                    "hollow_cylinder",
+                    "cone",
+                    "sphere",
+                    "icosphere",
+                    "arch",
+                    "from_points",
+                ],
+            },
+            "bounds": BOUNDS,
+            "points": {"type": "array", "items": VEC3},
+            "material": {"type": "string"},
+            "axis": {"type": "string", "enum": ["x", "y", "z"]},
+            "sides": {"type": "integer", "minimum": 3},
+            "circle_alignment": {
+                "type": "string",
+                "enum": ["edge", "vertex", "scalable"],
+            },
+            "precision": {"type": "integer"},
+            "rings": {"type": "integer"},
+            "iterations": {"type": "integer"},
+            "thickness": {"type": "number", "description": "hollow_cylinder and arch."},
+            "snap": {"type": "boolean"},
+            "select": {"type": "boolean"},
+        },
+    ),
+    tool(
+        "csg",
+        "csg",
+        "Constructive solid geometry on the selected brushes. 'subtract' carves the "
+        "selected brushes out of everything they touch and removes them; 'hollow' turns "
+        "solids into shells using the current grid size as thickness.",
+        {"op": {"type": "string", "enum": ["subtract", "union", "intersect", "hollow"]}},
+        ["op"],
+    ),
+    tool(
+        "transform",
+        "transform",
+        "Move, rotate, scale, flip or shear the selection.",
+        {
+            "op": {
+                "type": "string",
+                "enum": ["translate", "rotate", "scale", "flip", "shear"],
+            },
+            "delta": VEC3,
+            "angle": {"type": "number", "description": "Degrees, counter-clockwise."},
+            "axis": {
+                "description": "'x', 'y', 'z' or an explicit [x, y, z] direction.",
+            },
+            "center": dict(VEC3, description="Defaults to the selection centre."),
+            "factors": VEC3,
+            "to_bounds": dict(BOUNDS, description="Scale so the selection fills this box."),
+            "side": VEC3,
+            "snap": {"type": "boolean"},
+        },
+        ["op"],
+    ),
+    tool(
+        "edit_duplicate",
+        "edit.duplicate",
+        "Duplicate the selection, optionally offsetting and repeating it - the quick way "
+        "to lay out a row of pillars or lights.",
+        {
+            "offset": VEC3,
+            "count": {"type": "integer", "minimum": 1},
+        },
+    ),
+    tool(
+        "edit_delete",
+        "edit.delete",
+        "Delete the selection, or specific nodes.",
+        {"ids": {"type": "array", "items": {"type": "integer"}}},
+    ),
+    tool(
+        "edit_extrude",
+        "edit.extrude",
+        "Push the selected faces along their normal. Combine with select(action='faces', "
+        "facing='up') to raise every floor at once.",
+        {"distance": {"type": "number"}, "delta": VEC3},
+    ),
+    tool(
+        "edit_vertices",
+        "edit.vertices",
+        "Snap, move, add or remove brush vertices.",
+        {
+            "action": {"type": "string", "enum": ["snap", "move", "add", "remove"]},
+            "positions": {"type": "array", "items": VEC3},
+            "position": VEC3,
+            "delta": VEC3,
+            "snap_to": {"type": "number"},
+        },
+        ["action"],
+    ),
+    tool(
+        "edit_move_to_entity",
+        "edit.move_to_entity",
+        "Move brushes into an existing brush entity.",
+        {
+            "entity_id": {"type": "integer"},
+            "ids": {"type": "array", "items": {"type": "integer"}},
+        },
+        ["entity_id"],
+    ),
+    tool(
+        "face_attributes",
+        "face.attributes",
+        "Change material, UV offset/scale/rotation and surface flags on the selected "
+        "faces.",
+        {
+            "material": {"type": "string"},
+            "offset": VEC2,
+            "scale": VEC2,
+            "rotation": {"type": "number"},
+            "surface_flags": {"type": "integer"},
+            "surface_contents": {"type": "integer"},
+            "surface_value": {"type": "number"},
+            "flags_as_bits": {
+                "type": "boolean",
+                "description": "Set the given bits instead of replacing the whole value.",
+            },
+            "axis": {"type": "string", "enum": ["reset", "paraxial", "parallel"]},
+            "mode": {
+                "type": "string",
+                "enum": ["set", "add", "multiply"],
+                "description": "How numeric values combine with the current ones.",
+            },
+        },
+    ),
+    tool(
+        "face_uv",
+        "face.uv",
+        "Fit, align or justify the UV alignment of the selected faces.",
+        {
+            "action": {"type": "string", "enum": ["auto_fit", "fit", "align", "justify"]},
+            "direction": {"type": "string"},
+            "policy": {"type": "string", "enum": ["best", "next", "prev"]},
+            "fit_mode": {"type": "string", "enum": ["fit_to_face", "trim_sheet"]},
+        },
+        ["action"],
+    ),
+    # ---- prefabs ---------------------------------------------------------------------
+    tool(
+        "build_room",
+        "build.room",
+        "Build a hollow room from clean axis-aligned brushes, with door and window "
+        "openings cut into named walls. Openings are computed analytically, so the walls "
+        "stay tidy and no neighbouring geometry is carved.",
+        {
+            "bounds": BOUNDS,
+            "interior": {
+                "type": "boolean",
+                "description": "Treat 'bounds' as the space to stand in; walls grow "
+                "outwards from it.",
+            },
+            "thickness": {"type": "number", "description": "Defaults to the grid size."},
+            "walls": {
+                "type": "array",
+                "items": {"type": "string", "enum": ["north", "south", "east", "west"]},
+                "description": "Which walls to build. Default: all four. North is +y.",
+            },
+            "floor": {"type": "boolean"},
+            "ceiling": {"type": "boolean"},
+            "openings": {
+                "type": "array",
+                "description": "Doors and windows to leave out of the walls.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "side": {
+                            "type": "string",
+                            "enum": ["north", "south", "east", "west"],
+                        },
+                        "width": {"type": "number"},
+                        "height": {"type": "number"},
+                        "sill": {
+                            "type": "number",
+                            "description": "Height above the floor. 0 for a doorway.",
+                        },
+                        "offset": {
+                            "type": "number",
+                            "description": "Shift from the middle of the wall.",
+                        },
+                        "center": {
+                            "type": "number",
+                            "description": "Absolute world coordinate along the wall.",
+                        },
+                        "through": {
+                            "type": "boolean",
+                            "description": "Also cut the opposite wall.",
+                        },
+                    },
+                    "required": ["side"],
+                },
+            },
+            "materials": MATERIALS,
+            "group": {"type": "string", "description": "Group the result under this name."},
+            "snap": {"type": "boolean"},
+        },
+        ["bounds"],
+    ),
+    tool(
+        "build_hallway",
+        "build.hallway",
+        "Build a corridor between two floor-centre points. Width and height describe the "
+        "interior; the ends stay open so it joins the rooms it connects.",
+        {
+            "from": VEC3,
+            "to": VEC3,
+            "width": {"type": "number"},
+            "height": {"type": "number"},
+            "thickness": {"type": "number"},
+            "cap_ends": {"type": "boolean"},
+            "walls": {"type": "array", "items": {"type": "string"}},
+            "floor": {"type": "boolean"},
+            "ceiling": {"type": "boolean"},
+            "openings": {"type": "array", "items": {"type": "object"}},
+            "materials": MATERIALS,
+            "group": {"type": "string"},
+        },
+        ["from", "to"],
+    ),
+    tool(
+        "build_doorway",
+        "build.doorway",
+        "Cut a doorway through existing walls with a CSG subtract. Use this to connect "
+        "rooms that are already built; for a room you are about to build, put the "
+        "opening in build_room instead.",
+        {
+            "position": dict(VEC3, description="Centre of the opening at its base."),
+            "bounds": dict(BOUNDS, description="Or give the cut volume directly."),
+            "width": {"type": "number"},
+            "height": {"type": "number"},
+            "depth": {
+                "type": "number",
+                "description": "How far the cut reaches through the wall.",
+            },
+            "axis": {
+                "type": "string",
+                "enum": ["x", "y"],
+                "description": "The direction you walk through the doorway.",
+            },
+            "anchor": {"type": "string", "enum": ["base", "center"]},
+            "materials": MATERIALS,
+            "snap": {"type": "boolean"},
+        },
+    ),
+    tool(
+        "build_stairs",
+        "build.stairs",
+        "Build a flight of stairs filling a box, as solid blocks or floating slabs.",
+        {
+            "bounds": BOUNDS,
+            "steps": {"type": "integer", "minimum": 1},
+            "direction": {"type": "string", "enum": ["+x", "-x", "+y", "-y"]},
+            "style": {"type": "string", "enum": ["blocks", "slabs"]},
+            "materials": MATERIALS,
+            "group": {"type": "string"},
+            "snap": {"type": "boolean"},
+        },
+        ["bounds"],
+    ),
+    # ---- non-visual and visual inspection --------------------------------------------
+    tool(
+        "pick_ray",
+        "pick.ray",
+        "Cast a ray and report what it hits, nearest first, with the face material and "
+        "hit point. The cheap way to check clearance, alignment, or what is behind a "
+        "wall - no rendering involved.",
+        {
+            "origin": VEC3,
+            "direction": VEC3,
+            "to": dict(VEC3, description="Aim at this point instead of giving a direction."),
+            "max_distance": {"type": "number"},
+            "limit": {"type": "integer", "minimum": 0},
+        },
+        ["origin"],
+    ),
+    tool(
+        "pick_point",
+        "pick.point",
+        "Report which brushes or entities contain a point. Use it to check whether a spot "
+        "is inside solid geometry before putting something there.",
+        {"point": VEC3},
+        ["point"],
+    ),
+    tool(
+        "pick_grid",
+        "pick.grid",
+        "Cast a grid of rays from a viewpoint and return an ascii material map plus "
+        "per-cell distances and node ids. A text substitute for a screenshot: far cheaper "
+        "and often enough to understand a layout.",
+        {
+            "from": VEC3,
+            "direction": VEC3,
+            "to": VEC3,
+            "fov": {"type": "number"},
+            "cols": {"type": "integer", "minimum": 2, "maximum": 128},
+            "rows": {"type": "integer", "minimum": 2, "maximum": 128},
+            "max_distance": {"type": "number"},
+        },
+        ["from"],
+    ),
+    tool(
+        "pick_screen",
+        "pick.screen",
+        "Pick through the actual 3D view at pixel (x, y) - use it to identify something "
+        "you noticed in a screenshot.",
+        {
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+            "max_distance": {"type": "number"},
+            "limit": {"type": "integer"},
+        },
+        ["x", "y"],
+    ),
+    tool(
+        "view_camera",
+        "view.camera",
+        "Read or move the 3D view camera. 'frame' aims it at a box or the selection, "
+        "which is usually what you want before a screenshot.",
+        {
+            "position": VEC3,
+            "direction": VEC3,
+            "look_at": VEC3,
+            "up": VEC3,
+            "fov": {"type": "number"},
+            "focus_selection": {"type": "boolean"},
+            "frame": {
+                "type": "object",
+                "properties": {
+                    "bounds": BOUNDS,
+                    "direction": VEC3,
+                    "distance_scale": {"type": "number"},
+                },
+            },
+        },
+    ),
+    tool(
+        "view_screenshot",
+        "view.screenshot",
+        "Render the 3D view and return the image. Use it to judge how something looks; "
+        "for questions about what exists or where, query_nodes and pick_grid are cheaper "
+        "and more precise.",
+        {
+            "path": {"type": "string"},
+            "max_width": {
+                "type": "integer",
+                "description": "Scale down to at most this width (default 1024).",
+            },
+        },
+    ),
+    # ---- prefabs ---------------------------------------------------------------------
+    tool(
+        "prefab_list",
+        "prefab.list",
+        "Browse the installed prefab libraries - ready-made crates, doors, vehicles, "
+        "machinery, terrain and set pieces. Search by free text, category, tag or maximum "
+        "size. Check here before modelling something out of brushes by hand.",
+        {
+            "search": {
+                "type": "string",
+                "description": "Matches id, name, category, description and tags.",
+            },
+            "category": {"type": "string"},
+            "collection": {"type": "string"},
+            "tags": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Every tag must be present. Useful ones: breakable, "
+                "pushable, door, vehicle, light, cover, static, set-piece, and size words "
+                "(tiny/small/medium/large/huge).",
+            },
+            "max_size": dict(VEC3, description="Only prefabs that fit inside this box."),
+            "offset": {"type": "integer", "minimum": 0},
+            "limit": {"type": "integer", "minimum": 0},
+            "reload": {
+                "type": "boolean",
+                "description": "Re-read the collections from disk first.",
+            },
+        },
+    ),
+    tool(
+        "prefab_describe",
+        "prefab.describe",
+        "Full detail for a prefab: what entities it contains, what it breaks into, which "
+        "textures it needs and how big it is.",
+        {
+            "id": {
+                "oneOf": [
+                    {"type": "string"},
+                    {"type": "array", "items": {"type": "string"}},
+                ]
+            }
+        },
+        ["id"],
+    ),
+    tool(
+        "prefab_place",
+        "prefab.place",
+        "Place a prefab in the open map. By default it lands with the middle of its "
+        "footprint at 'position' and its base at that height, so a floor position is what "
+        "you want. The result is grouped and selected, and reports any textures the map "
+        "does not have loaded.",
+        {
+            "id": {"type": "string"},
+            "position": VEC3,
+            "anchor": {
+                "type": "string",
+                "enum": ["base", "center", "min", "top", "source"],
+                "description": "Which part of the prefab lands on 'position'. 'base' is "
+                "the middle of the footprint at floor level; 'source' keeps the prefab's "
+                "original coordinates and ignores 'position'.",
+            },
+            "rotation": {
+                "type": "number",
+                "description": "Degrees about Z, applied about the anchor point.",
+            },
+            "snap": {"type": "boolean", "description": "Snap position to grid (default true)."},
+            "group": {"type": "boolean", "description": "Group the result (default true)."},
+            "group_name": {"type": "string"},
+        },
+        ["id"],
+    ),
+    # ---- meta ------------------------------------------------------------------------
+    tool(
+        "tb_batch",
+        "mcp.batch",
+        "Run a sequence of commands as a single undoable step, without a round trip "
+        "between each one. If any step fails the whole batch is rolled back and the map "
+        "is left untouched. Use this for anything multi-step. Command names are the "
+        "dotted ones from tb_describe, e.g. 'brush.create', 'select', 'transform'.",
+        {
+            "commands": {
+                "type": "array",
+                "description": "Steps to run in order.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "params": {"type": "object"},
+                    },
+                    "required": ["command"],
+                },
+            },
+            "name": {"type": "string", "description": "Undo step name."},
+            "transaction": {
+                "type": "boolean",
+                "description": "Wrap in one undo step and roll back on failure. Default "
+                "true.",
+            },
+            "stop_on_error": {"type": "boolean"},
+            "results": {
+                "type": "string",
+                "enum": ["all", "last", "none"],
+                "description": "How much to return. Use 'none' or 'last' for long batches.",
+            },
+        },
+        ["commands"],
+    ),
+    tool(
+        "tb_describe",
+        "mcp.describe",
+        "List every command the running TrenchBroom exposes, with its parameters. Use it "
+        "to find the command names for tb_batch.",
+        {"filter": {"type": "string"}},
+    ),
+]
+
+TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
+
+
+# --------------------------------------------------------------------------------------
+# Connection to TrenchBroom
+# --------------------------------------------------------------------------------------
+
+
+class TrenchBroomError(RuntimeError):
+    pass
+
+
+class TrenchBroomClient:
+    """Keeps one connection to the editor, reconnecting when TrenchBroom restarts."""
+
+    def __init__(self, host: str, port: int | None):
+        self._host = host
+        self._configured_port = port
+        self._socket: socket.socket | None = None
+        self._stream = None
+        self._next_id = 1
+        self._lock = threading.Lock()
+        self.hello: dict[str, Any] | None = None
+
+    def resolve_port(self) -> int:
+        if self._configured_port:
+            return self._configured_port
+        env = os.environ.get("TB_MCP_PORT", "").strip()
+        if env.isdigit():
+            return int(env)
+        try:
+            text = PORT_FILE.read_text().strip()
+            if text.isdigit():
+                return int(text)
+        except OSError:
+            pass
+        return DEFAULT_PORT
+
+    def _connect(self) -> None:
+        port = self.resolve_port()
+        try:
+            sock = socket.create_connection((self._host, port), timeout=30.0)
+        except OSError as e:
+            raise TrenchBroomError(
+                f"cannot reach TrenchBroom on {self._host}:{port} ({e}). Start it with "
+                f"--mcp-port {DEFAULT_PORT} (or set TB_MCP_PORT), and make sure a map is "
+                "open."
+            ) from e
+
+        sock.settimeout(300.0)
+        self._socket = sock
+        self._stream = sock.makefile("rwb")
+
+        line = self._stream.readline()
+        if not line:
+            raise TrenchBroomError("TrenchBroom closed the connection during the handshake")
+        self.hello = json.loads(line)
+
+    def _close(self) -> None:
+        try:
+            if self._stream is not None:
+                self._stream.close()
+            if self._socket is not None:
+                self._socket.close()
+        except OSError:
+            pass
+        self._stream = None
+        self._socket = None
+        self.hello = None
+
+    def call(self, command: str, params: dict[str, Any]) -> Any:
+        with self._lock:
+            for attempt in (0, 1):
+                if self._stream is None:
+                    self._connect()
+                try:
+                    return self._call_once(command, params)
+                except (OSError, TrenchBroomError) as e:
+                    self._close()
+                    # One retry covers the case where TrenchBroom was restarted between
+                    # two tool calls.
+                    if attempt == 1 or isinstance(e, TrenchBroomError) and "cannot reach" in str(e):
+                        raise
+            raise TrenchBroomError("unreachable")
+
+    def _call_once(self, command: str, params: dict[str, Any]) -> Any:
+        assert self._stream is not None
+        request_id = self._next_id
+        self._next_id += 1
+
+        payload = json.dumps(
+            {"id": request_id, "command": command, "params": params}
+        ).encode("utf-8")
+        self._stream.write(payload + b"\n")
+        self._stream.flush()
+
+        while True:
+            line = self._stream.readline()
+            if not line:
+                raise TrenchBroomError(
+                    "TrenchBroom closed the connection - was the application quit?"
+                )
+            message = json.loads(line)
+            if message.get("type") == "hello":
+                self.hello = message
+                continue
+            if message.get("id") != request_id:
+                continue
+            if message.get("ok"):
+                return message.get("result")
+            raise TrenchBroomError(message.get("error", "the command failed"))
+
+
+# --------------------------------------------------------------------------------------
+# MCP server
+# --------------------------------------------------------------------------------------
+
+
+def text_content(text: str) -> dict[str, Any]:
+    return {"type": "text", "text": text}
+
+
+def dump(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def call_tool(client: TrenchBroomClient, name: str, arguments: dict[str, Any]) -> dict:
+    spec = TOOLS_BY_NAME.get(name)
+    if spec is None:
+        return {
+            "content": [text_content(f"Unknown tool '{name}'.")],
+            "isError": True,
+        }
+
+    arguments = dict(arguments or {})
+
+    # Screenshots are capped by default so a look at the map does not cost a huge image.
+    if name == "view_screenshot":
+        arguments.setdefault("max_width", 1024)
+
+    try:
+        result = client.call(spec["command"], arguments)
+    except TrenchBroomError as e:
+        return {"content": [text_content(f"TrenchBroom: {e}")], "isError": True}
+    except Exception as e:  # noqa: BLE001 - surfaced to the model, never fatal
+        return {"content": [text_content(f"{type(e).__name__}: {e}")], "isError": True}
+
+    if name == "view_screenshot" and isinstance(result, dict) and result.get("path"):
+        try:
+            data = Path(result["path"]).read_bytes()
+        except OSError as e:
+            return {
+                "content": [text_content(f"Rendered, but the image could not be read: {e}")],
+                "isError": True,
+            }
+        return {
+            "content": [
+                {
+                    "type": "image",
+                    "data": base64.b64encode(data).decode("ascii"),
+                    "mimeType": "image/png",
+                },
+                text_content(dump({k: v for k, v in result.items() if k != "path"})),
+            ]
+        }
+
+    return {"content": [text_content(dump(result))]}
+
+
+def handle(client: TrenchBroomClient, message: dict) -> dict | None:
+    method = message.get("method")
+    request_id = message.get("id")
+
+    if method == "initialize":
+        requested = (message.get("params") or {}).get("protocolVersion")
+        version = requested if requested in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0]
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {
+                "protocolVersion": version,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                "instructions": (
+                    "Drives a running TrenchBroom instance. All positions are [x, y, z] "
+                    "in world units, Quake convention, +z up. Start with map_status. "
+                    "Prefer query_nodes, pick_ray and pick_grid over screenshots when you "
+                    "need facts rather than a look. Look in prefab_list before building props out of "
+                    "brushes by hand. Group multi-step edits into tb_batch "
+                    "so they undo as one step and roll back cleanly on failure."
+                ),
+            },
+        }
+
+    if method == "notifications/initialized":
+        return None
+
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": request_id, "result": {}}
+
+    if method == "tools/list":
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {
+                "tools": [
+                    {
+                        "name": t["name"],
+                        "description": t["description"],
+                        "inputSchema": t["inputSchema"],
+                    }
+                    for t in TOOLS
+                ]
+            },
+        }
+
+    if method == "tools/call":
+        params = message.get("params") or {}
+        result = call_tool(client, params.get("name", ""), params.get("arguments") or {})
+        return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+    if request_id is None:
+        return None
+
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "error": {"code": -32601, "message": f"Method not found: {method}"},
+    }
+
+
+def serve(client: TrenchBroomClient) -> None:
+    stdout = sys.stdout
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+        try:
+            response = handle(client, message)
+        except Exception as e:  # noqa: BLE001 - a bug here must not kill the session
+            response = {
+                "jsonrpc": "2.0",
+                "id": message.get("id"),
+                "error": {"code": -32603, "message": f"{type(e).__name__}: {e}"},
+            }
+
+        if response is not None:
+            stdout.write(json.dumps(response) + "\n")
+            stdout.flush()
+
+
+def selftest(client: TrenchBroomClient) -> int:
+    port = client.resolve_port()
+    print(f"Connecting to {client._host}:{port} ...")
+    try:
+        status = client.call("map.status", {})
+    except TrenchBroomError as e:
+        print(f"FAILED: {e}")
+        return 1
+
+    commands = (client.hello or {}).get("commands", [])
+    print(f"Connected. TrenchBroom exposes {len(commands)} commands.")
+    print(f"Map:       {status.get('filename')} ({status.get('map_format')})")
+    print(f"Game:      {status.get('game')}")
+    print(f"Counts:    {dump(status.get('counts'))}")
+
+    exposed = {c["name"] for c in commands}
+    missing = sorted({t["command"] for t in TOOLS} - exposed)
+    if missing:
+        print(f"WARNING: this bridge exposes commands TrenchBroom does not have: {missing}")
+        return 1
+
+    print(f"All {len(TOOLS)} MCP tools map to commands this TrenchBroom supports.")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument(
+        "--selftest",
+        action="store_true",
+        help="Check that TrenchBroom is reachable and the tool list matches, then exit.",
+    )
+    args = parser.parse_args()
+
+    client = TrenchBroomClient(args.host, args.port)
+
+    if args.selftest:
+        return selftest(client)
+
+    serve(client)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

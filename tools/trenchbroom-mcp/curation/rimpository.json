@@ -1,0 +1,687 @@
+{
+  "_comment": [
+    "Hand-written names and descriptions for prefabs in the Rimpository whose identity can",
+    "be established from the source data - entity behaviour, break material, texture family",
+    "or a note the author left beside them. Everything not listed here keeps the name and",
+    "description that extract_prefabs.py derives, which is accurate but generic.",
+    "Keys are the content hashes in index.json; they survive re-extraction."
+  ],
+  "rimpository-swinging-machinery": {
+    "name": "rotatable office chair",
+    "description": "Office chair on a func_door_rotating, 33x36x54 units, from the Common Area section. Set the entity's 'distance' key to the angle you want it to face - counter-clockwise degrees - rather than rotating the brushwork, which is what the source library does throughout. Good for desks, break rooms and reception areas.",
+    "tags": [
+      "chair",
+      "seating",
+      "furniture",
+      "office",
+      "rotatable"
+    ]
+  },
+  "rimpository-fifties-fitting-36x120x36": {
+    "name": "working toaster",
+    "description": "A functioning toaster, 36x120x36 units, that browns the bread when used and does not burn it on a second use. A self-contained set piece for kitchens, canteens and break rooms - drop it on a counter and it works as-is.",
+    "tags": [
+      "toaster",
+      "kitchen",
+      "interactive",
+      "working",
+      "set-piece"
+    ]
+  },
+  "rimpository-lab-fitting-44x86x36": {
+    "name": "working wall clock",
+    "description": "A wall clock that ticks and counts minutes and hours, 44x86x36 units. Rotate the hands to set the starting time. Its path_corner entities must stay exactly 16 units apart or the mechanism breaks. Useful in offices, stations and control rooms where a live detail sells the space.",
+    "tags": [
+      "clock",
+      "office",
+      "interactive",
+      "working",
+      "set-piece"
+    ]
+  },
+  "rimpository-rideable-clock": {
+    "name": "wall clock mechanism",
+    "description": "The moving hand assembly for the working wall clock, 32x48x48 units. Rotate the hands to the time you want. The path_corners it rides must be kept 16 units apart, and the inner set 1 unit apart. Place with the clock face, not on its own.",
+    "tags": [
+      "clock",
+      "office",
+      "interactive",
+      "mechanism"
+    ]
+  },
+  "rimpository-operable-computer-bank": {
+    "name": "HEV suit container",
+    "description": "An elaborate HEV suit dispenser, 64x96x76 units, built from a lab computer housing with a button. It cannot be rotated - place it against a wall in the orientation it comes in. The natural centrepiece for a suit room or equipment bay at the start of a map.",
+    "tags": [
+      "hev",
+      "suit",
+      "lab",
+      "interactive",
+      "set-piece",
+      "no-rotate"
+    ]
+  },
+  "rimpository-non-solid-machinery-108x128x94": {
+    "name": "HEV suit on stand",
+    "description": "An HEV suit model on a lit display stand, 108x128x94 units, using models/w_suit.mdl with a glow sprite. Non-solid decoration for equipment bays, labs and locker rooms.",
+    "tags": [
+      "hev",
+      "suit",
+      "lab",
+      "model",
+      "decoration"
+    ]
+  },
+  "rimpository-manned-ammo-box-stack": {
+    "name": "gun turret battery",
+    "description": "Four player-controllable gun turrets on a 261x352x54 pad, each already aimed at a different compass direction regardless of how the brushwork looks. Complete with controls, firing sounds and shell ejection. Drop into bunkers, checkpoints and defended courtyards; take just the one turret you need if you only want a single emplacement.",
+    "tags": [
+      "turret",
+      "military",
+      "weapon",
+      "interactive",
+      "defence",
+      "set-piece"
+    ]
+  },
+  "rimpository-manned-howitzer": {
+    "name": "manned howitzer",
+    "description": "A player-operable howitzer with controls and firing sound, 212x219x64 units. Artillery for firebases, gun emplacements and set-piece defences.",
+    "tags": [
+      "howitzer",
+      "artillery",
+      "military",
+      "turret",
+      "interactive"
+    ]
+  },
+  "rimpository-held-open-crate": {
+    "name": "hold-to-open lift door",
+    "description": "A door the player must press and hold +USE on to open, 208x192x140 units, simulating a lift control. There is no visual indication that it works this way, so add your own signage or a nearby button model if the player needs the hint.",
+    "tags": [
+      "door",
+      "lift",
+      "elevator",
+      "interactive",
+      "momentary"
+    ]
+  },
+  "rimpository-rideable-glass-panel": {
+    "name": "rideable laser gun platform",
+    "description": "A large func_tracktrain gun platform, 796x528x236 units, built around the C2A4 laser cannon. Needs a path of path_track entities to run on. A boss-scale set piece for silos, hangars and rail sequences.",
+    "tags": [
+      "vehicle",
+      "military",
+      "train",
+      "weapon",
+      "moving",
+      "set-piece"
+    ]
+  },
+  "rimpository-rideable-pipework": {
+    "name": "rideable freight platform",
+    "description": "A very large func_tracktrain freight platform, 704x832x128 units. Lay a path of path_track entities for it to follow. Suits industrial hauling sequences and moving-battle set pieces.",
+    "tags": [
+      "vehicle",
+      "train",
+      "industrial",
+      "moving",
+      "platform"
+    ]
+  },
+  "rimpository-rideable-glass-panel-792x516x148": {
+    "name": "rideable steel flatbed",
+    "description": "A steel func_tracktrain flatbed, 792x516x148 units, big enough to carry other props. Needs a path_track route. Use for cargo runs and moving fights.",
+    "tags": [
+      "vehicle",
+      "train",
+      "moving",
+      "platform",
+      "cargo"
+    ]
+  },
+  "rimpository-rideable-crate": {
+    "name": "rideable cargo shell car",
+    "description": "A func_tracktrain carrying a large artillery shell, 408x545x100 units. Needs a path_track route. Set dressing for munitions trains and military rail yards.",
+    "tags": [
+      "vehicle",
+      "train",
+      "military",
+      "moving",
+      "cargo"
+    ]
+  },
+  "rimpository-rocket": {
+    "name": "rocket payload wall panel",
+    "description": "A thin 4x116x116 wall panel textured as a rocket payload bay. Flat detail for silo walls and launch-facility interiors, not a rocket in its own right.",
+    "tags": [
+      "panel",
+      "wall",
+      "detail",
+      "industrial",
+      "flat"
+    ]
+  },
+  "rimpository-rocket-assembly": {
+    "name": "full rocket stack",
+    "description": "A complete multi-stage rocket, 256x256x2072 units tall. The largest prefab in the collection - make sure your silo or launch pad has the headroom before placing it.",
+    "tags": [
+      "rocket",
+      "huge",
+      "set-piece",
+      "silo",
+      "vehicle"
+    ]
+  },
+  "rimpository-rideable-rocket": {
+    "name": "rideable rocket body",
+    "description": "A rocket on a func_train, 264x264x1524 units, that can be flown along a path of path_corner entities. Needs a path laid out before it will move. For launch sequences and cutscene set pieces.",
+    "tags": [
+      "rocket",
+      "huge",
+      "moving",
+      "train",
+      "set-piece"
+    ]
+  },
+  "rimpository-rideable-rocket-104x104x956": {
+    "name": "rideable rocket stage",
+    "description": "A single rocket stage on a func_train, 104x104x956 units, driven along path_corner entities. Combine with the other rocket pieces or use alone as a booster.",
+    "tags": [
+      "rocket",
+      "huge",
+      "moving",
+      "train"
+    ]
+  },
+  "rimpository-manned-tank": {
+    "name": "manned tank",
+    "description": "A tank with a player-controllable main gun, 452x203x164 units, with firing sounds. It cannot be destroyed. Rotate it with its func_door_rotating 'distance' key rather than rotating the brushwork.",
+    "tags": [
+      "tank",
+      "vehicle",
+      "military",
+      "turret",
+      "interactive",
+      "indestructible"
+    ]
+  },
+  "rimpository-metal-manned-tank": {
+    "name": "destructible manned tank",
+    "description": "A tank with a working gun that can be destroyed, 450x176x184 units, complete with explosion sprites and a death sequence. The set piece to use when the tank is meant to be a fight rather than scenery.",
+    "tags": [
+      "tank",
+      "vehicle",
+      "military",
+      "turret",
+      "breakable",
+      "explosive",
+      "set-piece"
+    ]
+  },
+  "rimpository-manned-bradley-apc-assembly": {
+    "name": "destructible Bradley APC",
+    "description": "A Bradley APC with two working guns, 312x128x168 units, that explodes when killed - fireball sprites, shake and sound included. A ready-made vehicle encounter for streets and yards.",
+    "tags": [
+      "apc",
+      "bradley",
+      "vehicle",
+      "military",
+      "turret",
+      "explosive",
+      "set-piece"
+    ]
+  },
+  "rimpository-swinging-bradley-apc": {
+    "name": "Bradley APC",
+    "description": "A static Bradley APC, 248x128x168 units, on a func_door_rotating so it can be turned to any angle with the entity's 'distance' key. Parked military vehicle for bases and convoys.",
+    "tags": [
+      "apc",
+      "bradley",
+      "vehicle",
+      "military",
+      "rotatable"
+    ]
+  },
+  "rimpository-swinging-truck": {
+    "name": "military cargo truck",
+    "description": "A canvas-backed military truck, 276x112x147 units, on a func_door_rotating so it can be turned to any angle with the entity's 'distance' key rather than by rotating brushwork. Convoys, motor pools and checkpoints.",
+    "tags": [
+      "truck",
+      "vehicle",
+      "military",
+      "rotatable",
+      "cargo"
+    ]
+  },
+  "rimpository-swinging-truck-288x112x128": {
+    "name": "military flatbed truck",
+    "description": "A flatbed military truck, 288x112x128 units, on a func_door_rotating - set its 'distance' key to choose the facing. For motor pools, loading bays and convoys.",
+    "tags": [
+      "truck",
+      "vehicle",
+      "military",
+      "rotatable"
+    ]
+  },
+  "rimpository-swinging-truck-362x114x147": {
+    "name": "civilian pickup truck",
+    "description": "A civilian truck, 362x114x147 units, on a func_door_rotating - set the 'distance' key to choose which way it faces. Streets, car parks and rural exteriors.",
+    "tags": [
+      "truck",
+      "vehicle",
+      "civilian",
+      "rotatable",
+      "exterior"
+    ]
+  },
+  "rimpository-swinging-truck-196x80x110": {
+    "name": "utility van",
+    "description": "A boxy utility van, 196x80x110 units, on a func_door_rotating - set the 'distance' key for its facing. Service yards, loading docks and street scenes.",
+    "tags": [
+      "truck",
+      "van",
+      "vehicle",
+      "rotatable",
+      "exterior"
+    ]
+  },
+  "rimpository-rideable-locomotive": {
+    "name": "rideable locomotive",
+    "description": "A locomotive on a func_tracktrain, 256x128x100 units. Lay a path of path_track entities for it to run on. The engine to head a train with the flatbed and rail cars in this collection.",
+    "tags": [
+      "train",
+      "locomotive",
+      "vehicle",
+      "moving",
+      "rail"
+    ]
+  },
+  "rimpository-rideable-flatbed-rail-car": {
+    "name": "rideable flatbed rail car",
+    "description": "A flatbed rail car on a func_tracktrain, 268x128x72 units, big enough to carry crates or a vehicle. Needs a path_track route.",
+    "tags": [
+      "train",
+      "rail",
+      "vehicle",
+      "moving",
+      "cargo"
+    ]
+  },
+  "rimpository-rideable-subway-car": {
+    "name": "rideable subway car",
+    "description": "A subway carriage on a func_tracktrain, 368x167x208 units, with doors. Needs a path_track route. For transit tunnels, stations and metro maps.",
+    "tags": [
+      "train",
+      "subway",
+      "vehicle",
+      "moving",
+      "transit"
+    ]
+  },
+  "rimpository-rideable-rail-car": {
+    "name": "rideable boxcar",
+    "description": "An enclosed rail boxcar on a func_tracktrain, 192x128x72 units. Needs a path_track route. Freight yards and tunnel sequences.",
+    "tags": [
+      "train",
+      "rail",
+      "vehicle",
+      "moving",
+      "cargo"
+    ]
+  },
+  "rimpository-flatbed-rail-car": {
+    "name": "static flatbed rail car",
+    "description": "A flatbed rail car with no train entity, 272x128x24 units. Parked rolling stock for sidings and yards where nothing needs to move.",
+    "tags": [
+      "train",
+      "rail",
+      "static",
+      "cargo"
+    ]
+  },
+  "rimpository-dumpster": {
+    "name": "dumpster (lid closed)",
+    "description": "A closed skip, 48x78x64 units. Alleys, loading docks, service yards and anywhere clutter needs somewhere to go.",
+    "tags": [
+      "dumpster",
+      "container",
+      "exterior",
+      "clutter",
+      "alley"
+    ]
+  },
+  "rimpository-dumpster-48x78x64": {
+    "name": "dumpster (dented)",
+    "description": "A dented skip, 48x78x64 units. Pair with the other dumpster variants so a row of them does not look repeated.",
+    "tags": [
+      "dumpster",
+      "container",
+      "exterior",
+      "clutter",
+      "alley"
+    ]
+  },
+  "rimpository-dumpster-48x78x64-2": {
+    "name": "dumpster (lid open)",
+    "description": "An open skip, 48x78x64 units, that the player can see into. Alleys and service yards; the open lid gives an excuse to hide a pickup inside.",
+    "tags": [
+      "dumpster",
+      "container",
+      "exterior",
+      "clutter",
+      "alley"
+    ]
+  },
+  "rimpository-trash-can": {
+    "name": "trash can",
+    "description": "A small waste bin, 36x36x56 units. Offices, corridors and break rooms - the cheapest way to stop a corner looking empty.",
+    "tags": [
+      "trash",
+      "bin",
+      "clutter",
+      "office",
+      "detail"
+    ]
+  },
+  "rimpository-couch": {
+    "name": "three-seat couch",
+    "description": "A fifties three-seat couch, 46x150x48 units. Lobbies, waiting rooms, staff lounges and quarters.",
+    "tags": [
+      "couch",
+      "sofa",
+      "seating",
+      "furniture",
+      "lounge"
+    ]
+  },
+  "rimpository-couch-46x56x48": {
+    "name": "armchair",
+    "description": "A matching single-seat armchair, 46x56x48 units. Pairs with the three-seat couch in the same style.",
+    "tags": [
+      "chair",
+      "armchair",
+      "seating",
+      "furniture",
+      "lounge"
+    ]
+  },
+  "rimpository-locker": {
+    "name": "steel locker",
+    "description": "A tall steel locker, 32x64x128 units. Line them up in changing rooms, guard posts and security offices.",
+    "tags": [
+      "locker",
+      "storage",
+      "furniture",
+      "security"
+    ]
+  },
+  "rimpository-filing-cabinet": {
+    "name": "filing cabinet bank",
+    "description": "A run of filing cabinets with a poster above, 40x200x116 units. Records rooms, admin offices and back corridors.",
+    "tags": [
+      "cabinet",
+      "filing",
+      "office",
+      "furniture",
+      "records"
+    ]
+  },
+  "rimpository-filing-cabinet-32x64x80": {
+    "name": "filing cabinet",
+    "description": "A single four-drawer filing cabinet, 32x64x80 units. Offices and admin areas; stands alone or lines up into a bank.",
+    "tags": [
+      "cabinet",
+      "filing",
+      "office",
+      "furniture"
+    ]
+  },
+  "rimpository-pushable-barrel": {
+    "name": "pushable oil barrel",
+    "description": "An oil drum the player can shove around, 42x42x56 units. Doubles as movable cover and as a physics puzzle piece for reaching ledges.",
+    "tags": [
+      "barrel",
+      "pushable",
+      "container",
+      "industrial",
+      "cover",
+      "puzzle"
+    ]
+  },
+  "rimpository-metal-breakable-barrel": {
+    "name": "breakable oil barrel",
+    "description": "A metal oil drum that bursts when shot, 48x48x64 units, with a screen shake on death. Hazard dressing for refineries, storerooms and back alleys.",
+    "tags": [
+      "barrel",
+      "breakable",
+      "metal",
+      "industrial",
+      "hazard"
+    ]
+  },
+  "rimpository-metal-breakable-barrel-28x28x80": {
+    "name": "exploding gas canister",
+    "description": "A tall gas canister, 28x28x80 units, that explodes and shakes the screen when destroyed. Place where you want the player to shoot the scenery.",
+    "tags": [
+      "barrel",
+      "canister",
+      "explosive",
+      "breakable",
+      "hazard",
+      "industrial"
+    ]
+  },
+  "rimpository-ammo-box": {
+    "name": "ammo box",
+    "description": "A small stencilled ammo box, 16x48x32 units. Armouries, weapon caches and crates of supplies; small enough to scatter several.",
+    "tags": [
+      "ammo",
+      "military",
+      "container",
+      "clutter",
+      "supply"
+    ]
+  },
+  "rimpository-crate-84x87x48": {
+    "name": "ammo crate pair",
+    "description": "Two stencilled ammunition crates, 84x87x48 units. Armouries, checkpoints and supply dumps.",
+    "tags": [
+      "ammo",
+      "crate",
+      "military",
+      "container",
+      "supply"
+    ]
+  },
+  "rimpository-metal-swinging-lab-fitting": {
+    "name": "chain-link fence with gate",
+    "description": "A chain-link fence run with a swinging breakable gate, 7x256x120 units. Perimeter fencing for yards, compounds and construction sites; the gate can be shot open.",
+    "tags": [
+      "fence",
+      "gate",
+      "exterior",
+      "breakable",
+      "perimeter",
+      "swinging"
+    ]
+  },
+  "rimpository-working-health-charger": {
+    "name": "wall health charger",
+    "description": "A working wall-mounted health charger with its own light, 26x36x112 units. Recess it into a wall beside checkpoints, medbays and before hard fights.",
+    "tags": [
+      "health",
+      "charger",
+      "pickup",
+      "interactive",
+      "medbay",
+      "wall-mounted"
+    ]
+  },
+  "rimpository-working-hev-charger": {
+    "name": "wall HEV charger",
+    "description": "A working wall-mounted suit charger, 12x32x112 units. Standard armour resupply - recess it into a wall in corridors, security posts and before set-piece fights.",
+    "tags": [
+      "hev",
+      "armour",
+      "charger",
+      "pickup",
+      "interactive",
+      "wall-mounted"
+    ]
+  },
+  "rimpository-working-hev-charger-8x32x48": {
+    "name": "compact HEV charger",
+    "description": "A shallow wall-mounted suit charger, 8x32x48 units, for walls too thin to recess the full unit into.",
+    "tags": [
+      "hev",
+      "armour",
+      "charger",
+      "pickup",
+      "interactive",
+      "wall-mounted",
+      "compact"
+    ]
+  },
+  "rimpository-working-health-charger-8x32x48": {
+    "name": "compact health charger",
+    "description": "A shallow wall-mounted health charger, 8x32x48 units, matching the compact suit charger.",
+    "tags": [
+      "health",
+      "charger",
+      "pickup",
+      "interactive",
+      "wall-mounted",
+      "compact"
+    ]
+  },
+  "rimpository-air-duct": {
+    "name": "duct junction",
+    "description": "A four-way air duct junction, 196x240x100 units, with floor and wall panelling. The hub piece for crawlable vent routes - run the straight and corner duct pieces off it.",
+    "tags": [
+      "duct",
+      "vent",
+      "junction",
+      "crawlspace",
+      "industrial"
+    ]
+  },
+  "rimpository-non-solid-bookshelf-assembly": {
+    "name": "bookshelf wall with papers",
+    "description": "A wall of shelving loaded with books and loose paper, 96x144x57 units, built from non-solid detail so it costs nothing to walk past. Offices, libraries, records rooms and studies.",
+    "tags": [
+      "books",
+      "bookshelf",
+      "shelf",
+      "office",
+      "library",
+      "non-solid"
+    ]
+  },
+  "rimpository-glass-wooden-breakable-crate-stack": {
+    "name": "warehouse crate stack",
+    "description": "A stacked wall of breakable crates, 176x222x96 units, mixing wooden and glass-fronted boxes. Instant warehouse or storage bay filler; every crate breaks separately so the player can dig through it.",
+    "tags": [
+      "crate",
+      "stack",
+      "warehouse",
+      "breakable",
+      "wood",
+      "glass",
+      "cover"
+    ]
+  },
+  "rimpository-crate": {
+    "name": "shipping container wall",
+    "description": "A wall of large shipping crates, 330x128x128 units. Blocks sightlines in loading bays and docks, or walls off an area without building geometry for it.",
+    "tags": [
+      "crate",
+      "container",
+      "shipping",
+      "warehouse",
+      "cover",
+      "large"
+    ]
+  },
+  "rimpository-sandbag-wall": {
+    "name": "sandbag wall",
+    "description": "A stacked sandbag emplacement, 60x174x48 units. Chest-high cover for checkpoints, gun positions and dug-in defences.",
+    "tags": [
+      "sandbags",
+      "military",
+      "cover",
+      "defence",
+      "exterior"
+    ]
+  },
+  "rimpository-truck": {
+    "name": "civilian van",
+    "description": "A small civilian van, 188x90x89 units, with no entity on it - static scenery. Streets, car parks and rural exteriors where nothing needs to move or rotate.",
+    "tags": [
+      "truck",
+      "van",
+      "vehicle",
+      "civilian",
+      "static",
+      "exterior"
+    ]
+  },
+  "rimpository-food-carton": {
+    "name": "food crate",
+    "description": "A stencilled food crate, 48x96x60 units. Cold stores, canteen back rooms and supply runs; several sizes of these stack into a convincing larder.",
+    "tags": [
+      "box",
+      "food",
+      "kitchen",
+      "container",
+      "storage"
+    ]
+  },
+  "rimpository-wooden-breakable-crate-stack": {
+    "name": "large crate pile",
+    "description": "A pile of nine breakable wooden crates, 230x232x128 units. Fills a corner of a warehouse or loading bay in one placement, and the player can shoot their way through it.",
+    "tags": [
+      "crate",
+      "stack",
+      "warehouse",
+      "breakable",
+      "wood",
+      "cover"
+    ]
+  },
+  "rimpository-rideable-machinery": {
+    "name": "rideable maintenance cart",
+    "description": "A small func_tracktrain service cart, 194x96x64 units. Needs a path of path_track entities. Useful for tunnel and mine sequences where the player rides a short distance.",
+    "tags": [
+      "train",
+      "vehicle",
+      "moving",
+      "rail",
+      "industrial"
+    ]
+  },
+  "rimpository-bookshelf": {
+    "name": "bookcase",
+    "description": "A filled bookcase, 28x96x106 units. Offices, studies and libraries; line several along a wall.",
+    "tags": [
+      "books",
+      "bookshelf",
+      "shelf",
+      "office",
+      "library",
+      "furniture"
+    ]
+  },
+  "rimpository-sliding-bookshelf": {
+    "name": "sliding secret bookcase",
+    "description": "A bookcase on a func_door, 26x96x102 units, that slides aside to reveal what is behind it. The classic hidden-passage prop for studies and offices.",
+    "tags": [
+      "books",
+      "bookshelf",
+      "door",
+      "secret",
+      "sliding",
+      "set-piece"
+    ]
+  }
+}

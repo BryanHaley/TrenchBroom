@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "trenchbroom": {
+      "command": "python3",
+      "args": ["tools/trenchbroom-mcp/trenchbroom_mcp.py"]
+    }
+  }
+}

@@ -132,6 +132,7 @@ target_link_libraries(TrenchBroom
     Qt6::Svg
     Qt6::Widgets
     TbBaseLib
+    TbMcpLib
     TbPreferencesLib
     TbUiLib
 )

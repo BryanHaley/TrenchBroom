@@ -29,9 +29,11 @@
 #include <QString>
 #include <QStyleHints>
 #include <QSurfaceFormat>
+#include <QtDebug>
 #include <QtGlobal>
 
 #include "base/PreferenceManager.h"
+#include "mcp/McpServer.h"
 #include "prefs/Preferences.h"
 #include "ui/Action.h"
 #include "ui/ActionBuilder.h"
@@ -229,11 +231,14 @@ bool openFiles(AppController& appController, const QStringList& fileNames)
   return anyDocumentOpened;
 }
 
-bool parseCommandLineAndOpenFiles(AppController& appController)
+void parseCommandLine(QCommandLineParser& parser)
 {
-  auto parser = QCommandLineParser{};
   parser.addOption(QCommandLineOption("portable"));
   parser.addOption(QCommandLineOption("enableDraftReleaseUpdates"));
+  parser.addOption(QCommandLineOption{
+    "mcp-port",
+    "Listen for MCP editor commands on this loopback port (0 picks a free one).",
+    "port"});
   parser.process(*qApp);
 
   if (parser.isSet("enableDraftReleaseUpdates"))
@@ -243,8 +248,46 @@ bool parseCommandLineAndOpenFiles(AppController& appController)
     prefs.set(Preferences::IncludeDraftReleaseUpdates, true);
     prefs.saveChanges();
   }
+}
 
-  return openFiles(appController, parser.positionalArguments());
+/**
+ * The MCP command server is opt-in: it is only started when --mcp-port or TB_MCP_PORT
+ * asks for it, so a normal TrenchBroom session opens no sockets. Passing an empty value
+ * to either selects the default port.
+ */
+void startMcpServer(AppController& appController, const QCommandLineParser& parser)
+{
+  auto portText = QString{};
+  if (parser.isSet("mcp-port"))
+  {
+    portText = parser.value("mcp-port");
+  }
+  else if (qEnvironmentVariableIsSet("TB_MCP_PORT"))
+  {
+    portText = qEnvironmentVariable("TB_MCP_PORT");
+  }
+  else
+  {
+    return;
+  }
+
+  auto port = mcp::McpServer::DefaultPort;
+  if (!portText.isEmpty())
+  {
+    auto ok = false;
+    const auto parsed = portText.toUInt(&ok);
+    if (!ok || parsed > 65535u)
+    {
+      qWarning().noquote() << "Ignoring invalid MCP port" << portText;
+      return;
+    }
+    port = static_cast<quint16>(parsed);
+  }
+
+  // Parented to the application so the server lives as long as the process and cleans up
+  // its port file on exit.
+  auto* server = new mcp::McpServer{appController, qApp};
+  server->listen(port);
 }
 
 
@@ -344,7 +387,11 @@ int main(int argc, char* argv[])
   appController->askForAutoUpdates();
   appController->triggerAutoUpdateCheck();
 
-  if (!parseCommandLineAndOpenFiles(*appController))
+  auto commandLine = QCommandLineParser{};
+  parseCommandLine(commandLine);
+  startMcpServer(*appController, commandLine);
+
+  if (!openFiles(*appController, commandLine.positionalArguments()))
   {
     appController->showWelcomeWindow();
   }
