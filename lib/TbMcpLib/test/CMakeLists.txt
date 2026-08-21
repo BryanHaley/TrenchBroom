@@ -6,6 +6,7 @@ target_sources(TbMcpLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_McpBuildUtils.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_McpJson.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_McpPrefabLibrary.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_McpShapes.cpp
 )
 
 add_compile_definitions(CATCH_CONFIG_ENABLE_ALL_STRINGMAKERS=1)

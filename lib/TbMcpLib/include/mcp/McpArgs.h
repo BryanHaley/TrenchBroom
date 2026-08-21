@@ -83,6 +83,9 @@ public:
   vm::vec2f requireVec2(const std::string& key) const;
   std::optional<vm::vec2f> optionalVec2(const std::string& key) const;
 
+  /** The same, in double precision, for geometry that is laid out in world units. */
+  vm::vec2d requireVec2d(const std::string& key) const;
+
   vm::bbox3d requireBounds(const std::string& key) const;
   std::optional<vm::bbox3d> optionalBounds(const std::string& key) const;
 

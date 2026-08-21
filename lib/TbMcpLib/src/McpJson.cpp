@@ -194,6 +194,31 @@ vm::vec2f vec2FromJson(const QJsonValue& value, const std::string& context)
   };
 }
 
+vm::vec2d vec2dFromJson(const QJsonValue& value, const std::string& context)
+{
+  if (value.isObject())
+  {
+    const auto object = value.toObject();
+    return vm::vec2d{
+      numberFromJson(object.value("x"), context + ".x"),
+      numberFromJson(object.value("y"), context + ".y")};
+  }
+
+  if (!value.isArray())
+  {
+    throwMcpError("{}: expected [x, y]", context);
+  }
+
+  const auto array = value.toArray();
+  if (array.size() != 2)
+  {
+    throwMcpError("{}: expected 2 components, got {}", context, array.size());
+  }
+  return vm::vec2d{
+    numberFromJson(array.at(0), context + "[0]"),
+    numberFromJson(array.at(1), context + "[1]")};
+}
+
 vm::bbox3d boundsFromJson(const QJsonValue& value, const std::string& context)
 {
   if (!value.isObject())

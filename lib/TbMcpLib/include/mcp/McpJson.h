@@ -57,6 +57,7 @@ std::string toString(const vm::vec3d& v);
 
 vm::vec3d vec3FromJson(const QJsonValue& value, const std::string& context);
 vm::vec2f vec2FromJson(const QJsonValue& value, const std::string& context);
+vm::vec2d vec2dFromJson(const QJsonValue& value, const std::string& context);
 
 /**
  * Accepts `{"min": [...], "max": [...]}`, `{"origin": [...], "size": [...]}` and

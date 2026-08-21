@@ -20,6 +20,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 
+#include "mcp/McpArchitecture.h"
 #include "mcp/McpArgs.h"
 #include "mcp/McpBuildUtils.h"
 #include "mcp/McpCommands.h"
@@ -27,6 +28,7 @@
 #include "mcp/McpError.h"
 #include "mcp/McpJson.h"
 #include "mcp/McpSerialize.h"
+#include "mcp/McpShapes.h"
 #include "mdl/Brush.h"
 #include "mdl/BrushNode.h"
 #include "mdl/Grid.h"
@@ -151,6 +153,7 @@ QJsonValue finishBuild(
   }
 
   json["brushes"] = toJson(context, toNodeVector(brushNodes), Detail::Summary);
+  json["bounds"] = toJson(*map.selectionBounds());
 
   transaction.commit();
   return json;
@@ -338,10 +341,103 @@ double wallThickness(const mdl::Map& map, const McpArgs& args)
   return thickness;
 }
 
+/**
+ * A room on any outline: L-shaped, octagonal, round, trapezoidal. Walls run along the
+ * edges of the outline and openings are placed by edge index rather than by compass
+ * point, because a nine-sided room has no north wall.
+ */
+QJsonValue buildShapedRoom(
+  McpContext& context, const McpArgs& args, const double thickness)
+{
+  auto& map = context.requireMap();
+  const auto builder = makeBrushBuilder(map);
+  const auto materials = parseMaterials(map, args);
+
+  auto outline = parseFootprint(args, "footprint");
+  if (!shapes::isCounterClockwise(outline))
+  {
+    // Walls are pushed out along the edge normal, which only points outward for a
+    // counter-clockwise outline.
+    std::reverse(outline.begin(), outline.end());
+  }
+
+  const auto floorZ = args.number("floor_z", 0.0);
+  const auto height = args.number("height", 192.0);
+  if (height <= 0.0)
+  {
+    throw McpError{"height: a room needs interior height"};
+  }
+
+  const auto buildFloor = args.boolean("floor", true);
+  const auto buildCeiling = args.boolean("ceiling", true);
+
+  auto brushSets = shapes::BrushSet{};
+  auto materialFor = std::vector<const std::string*>{};
+
+  const auto append = [&](shapes::BrushSet&& set, const std::string& material) {
+    for (auto& brush : set)
+    {
+      brushSets.push_back(std::move(brush));
+      materialFor.push_back(&material);
+    }
+  };
+
+  if (buildFloor)
+  {
+    append(shapes::prism(outline, floorZ - thickness, floorZ), materials.floor);
+  }
+  if (buildCeiling)
+  {
+    append(
+      shapes::prism(outline, floorZ + height, floorZ + height + thickness),
+      materials.ceiling);
+  }
+
+  // Walls run the full shell height so they close against the floor and ceiling slabs,
+  // while the openings only cut the part of that range the player can walk through.
+  const auto wallBase = floorZ - thickness;
+  const auto wallHeight = height + 2.0 * thickness;
+  for (size_t i = 0u; i < outline.size(); ++i)
+  {
+    const auto a = vm::vec3d{outline[i].x(), outline[i].y(), wallBase};
+    const auto b = vm::vec3d{
+      outline[(i + 1u) % outline.size()].x(),
+      outline[(i + 1u) % outline.size()].y(),
+      wallBase};
+    append(
+      wallSegmentWithOpenings(
+        a,
+        b,
+        wallHeight,
+        thickness,
+        openingsForEdge(args, i, a, b, floorZ),
+        thickness,
+        thickness / 2.0),
+      materials.wall);
+  }
+
+  auto brushes = std::vector<mdl::Brush>{};
+  brushes.reserve(brushSets.size());
+  for (size_t i = 0u; i < brushSets.size(); ++i)
+  {
+    for (auto& brush : buildBrushes(builder, {brushSets[i]}, *materialFor[i], "the room"))
+    {
+      brushes.push_back(std::move(brush));
+    }
+  }
+
+  return finishBuild(context, map, std::move(brushes), args, "Build Room");
+}
+
 QJsonValue buildRoom(McpContext& context, const McpArgs& args)
 {
   auto& map = context.requireMap();
   const auto thickness = wallThickness(map, args);
+
+  if (args.has("footprint"))
+  {
+    return buildShapedRoom(context, args, thickness);
+  }
 
   auto bounds = args.requireBounds("bounds");
   if (args.boolean("snap", true))
@@ -548,7 +644,46 @@ QJsonValue buildStairs(McpContext& context, const McpArgs& args)
   requireNonDegenerate(bounds, "bounds");
 
   const auto direction = args.enumValue("direction", {"+x", "-x", "+y", "-y"}, "+x");
-  const auto style = args.enumValue("style", {"blocks", "slabs"}, "blocks");
+  const auto style =
+    args.enumValue("style", {"blocks", "slabs", "spiral", "ramp"}, "blocks");
+
+  if (style == "spiral")
+  {
+    const auto center = args.vec3(
+      "center", vm::vec3d{bounds.center().x(), bounds.center().y(), bounds.min.z()});
+    const auto outer =
+      args.number("outer_radius", std::min(bounds.size().x(), bounds.size().y()) / 2.0);
+    const auto brushSets = shapes::spiralStairs(
+      center,
+      args.number("inner_radius", outer * 0.15),
+      outer,
+      args.number("height", bounds.size().z()),
+      args.count("steps", 16u),
+      args.number("turns", 1.0),
+      args.boolean("clockwise", true),
+      args.number("step_thickness", 8.0));
+    return finishBuild(
+      context,
+      map,
+      buildBrushes(builder, brushSets, materials.trim, "the spiral stair"),
+      args,
+      "Build Spiral Stairs");
+  }
+
+  if (style == "ramp")
+  {
+    const auto brushSets = shapes::ramp(
+      args.vec3("from", vm::vec3d{bounds.min.x(), bounds.center().y(), bounds.min.z()}),
+      args.vec3("to", vm::vec3d{bounds.max.x(), bounds.center().y(), bounds.max.z()}),
+      args.number("width", std::min(bounds.size().x(), bounds.size().y())),
+      args.number("thickness", 16.0));
+    return finishBuild(
+      context,
+      map,
+      buildBrushes(builder, brushSets, materials.trim, "the ramp"),
+      args,
+      "Build Ramp");
+  }
 
   const auto stepCount = args.count("steps", 8u);
   if (stepCount < 1u)

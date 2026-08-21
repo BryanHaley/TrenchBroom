@@ -80,6 +80,54 @@ DETAIL = {
     ),
 }
 
+FOOTPRINT = {
+    "type": "object",
+    "description": (
+        "A room outline. Either explicit 'points' ([[x,y],...]), or a named 'shape' with "
+        "its own parameters. Use this instead of 'bounds' whenever the room should not be "
+        "a plain box."
+    ),
+    "properties": {
+        "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+        "shape": {
+            "type": "string",
+            "enum": ["rect", "circle", "ellipse", "polygon", "l", "t", "u", "cross", "trapezoid"],
+        },
+        "bounds": BOUNDS,
+        "center": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+        "radius": {"type": "number"},
+        "radii": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+        "sides": {"type": "integer", "description": "8 for an octagon, 24+ reads as round."},
+        "rotation": {"type": "number"},
+        "notch": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+        "corner": {"type": "integer", "description": "Which corner an L notch is cut from, 0-3."},
+        "bar_depth": {"type": "number"},
+        "stem_width": {"type": "number"},
+        "notch_width": {"type": "number"},
+        "notch_depth": {"type": "number"},
+        "arm_width_x": {"type": "number"},
+        "arm_width_y": {"type": "number"},
+        "top_width": {"type": "number"},
+    },
+}
+
+EDGE_OPENINGS = {
+    "type": "array",
+    "description": "Doors and windows, placed by the index of the wall run they cut.",
+    "items": {
+        "type": "object",
+        "properties": {
+            "edge": {"type": "integer", "description": "Index of the outline edge or path segment."},
+            "width": {"type": "number"},
+            "height": {"type": "number"},
+            "sill": {"type": "number", "description": "Height above the floor; 0 for a doorway."},
+            "offset": {"type": "number", "description": "Shift from the middle of the run."},
+            "at": {"type": "number", "description": "Distance from the start of the run instead."},
+        },
+        "required": ["edge"],
+    },
+}
+
 MATERIALS = {
     "type": "object",
     "description": "Materials per surface. Any omitted key falls back to 'default'.",
@@ -469,8 +517,9 @@ TOOLS: list[dict[str, Any]] = [
     tool(
         "brush_create",
         "brush.create",
-        "Create brush geometry: a box, cylinder, cone, sphere, arch, or the convex hull "
-        "of a point set. The result is selected.",
+        "Create a solid primitive: box, cylinder, cone, sphere, arch, pyramid, frustum, "
+        "n-sided prism, wedge, torus, or the convex hull of a point set. The result is "
+        "selected.",
         {
             "shape": {
                 "type": "string",
@@ -482,9 +531,20 @@ TOOLS: list[dict[str, Any]] = [
                     "sphere",
                     "icosphere",
                     "arch",
+                    "pyramid",
+                    "frustum",
+                    "prism",
+                    "wedge",
+                    "torus",
                     "from_points",
                 ],
             },
+            "top_scale": {"type": "number", "description": "Frustum: 0 is a point, 1 no taper."},
+            "tube_radius": {"type": "number", "description": "Torus: thickness of the ring."},
+            "tube_sides": {"type": "integer"},
+            "radius": {"type": "number"},
+            "rotation": {"type": "number"},
+            "flip": {"type": "boolean", "description": "Wedge: slope towards the other end."},
             "bounds": BOUNDS,
             "points": {"type": "array", "items": VEC3},
             "material": {"type": "string"},
@@ -620,11 +680,16 @@ TOOLS: list[dict[str, Any]] = [
     tool(
         "build_room",
         "build.room",
-        "Build a hollow room from clean axis-aligned brushes, with door and window "
-        "openings cut into named walls. Openings are computed analytically, so the walls "
-        "stay tidy and no neighbouring geometry is carved.",
+        "Build a hollow room, with door and window openings cut into its walls. Pass "
+        "'bounds' for a rectangular room, or 'footprint' for an L-shaped, octagonal, "
+        "round, cross or trapezoidal one - most rooms read better when they are not a "
+        "box. Openings are computed analytically, so walls stay tidy and nothing "
+        "neighbouring is carved.",
         {
             "bounds": BOUNDS,
+            "footprint": FOOTPRINT,
+            "floor_z": {"type": "number", "description": "With 'footprint': the floor height."},
+            "height": {"type": "number", "description": "With 'footprint': interior height."},
             "interior": {
                 "type": "boolean",
                 "description": "Treat 'bounds' as the space to stand in; walls grow "
@@ -640,7 +705,8 @@ TOOLS: list[dict[str, Any]] = [
             "ceiling": {"type": "boolean"},
             "openings": {
                 "type": "array",
-                "description": "Doors and windows to leave out of the walls.",
+                "description": "Doors and windows to leave out of the walls. With "
+                "'footprint', use 'edge' (an index) instead of 'side'.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -648,6 +714,7 @@ TOOLS: list[dict[str, Any]] = [
                             "type": "string",
                             "enum": ["north", "south", "east", "west"],
                         },
+                        "edge": {"type": "integer"},
                         "width": {"type": "number"},
                         "height": {"type": "number"},
                         "sill": {
@@ -725,17 +792,186 @@ TOOLS: list[dict[str, Any]] = [
     tool(
         "build_stairs",
         "build.stairs",
-        "Build a flight of stairs filling a box, as solid blocks or floating slabs.",
+        "Build stairs filling a box: solid blocks, floating slabs, a spiral winding "
+        "around a centre, or a plain ramp.",
         {
             "bounds": BOUNDS,
             "steps": {"type": "integer", "minimum": 1},
             "direction": {"type": "string", "enum": ["+x", "-x", "+y", "-y"]},
-            "style": {"type": "string", "enum": ["blocks", "slabs"]},
+            "style": {
+                "type": "string",
+                "enum": ["blocks", "slabs", "spiral", "ramp"],
+                "description": "'spiral' winds around a centre; 'ramp' is a plain slope.",
+            },
+            "center": VEC3,
+            "inner_radius": {"type": "number"},
+            "outer_radius": {"type": "number"},
+            "turns": {"type": "number", "description": "Spiral: 1 is a full revolution."},
+            "clockwise": {"type": "boolean"},
+            "step_thickness": {"type": "number"},
+            "from": VEC3,
+            "to": VEC3,
+            "width": {"type": "number"},
+            "thickness": {"type": "number"},
             "materials": MATERIALS,
             "group": {"type": "string"},
             "snap": {"type": "boolean"},
         },
         ["bounds"],
+    ),
+    tool(
+        "build_wall",
+        "build.wall",
+        "Build a free-standing wall along a path or an arc, with openings cut into "
+        "individual runs. This is how you make curved and angled walls.",
+        {
+            "path": {"type": "array", "items": VEC3},
+            "arc": {
+                "type": "object",
+                "description": "A curved wall instead of a path.",
+                "properties": {
+                    "center": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                    "radius": {"type": "number"},
+                    "radii": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                    "start_angle": {"type": "number"},
+                    "end_angle": {"type": "number"},
+                    "segments": {"type": "integer"},
+                    "z": {"type": "number"},
+                },
+            },
+            "height": {"type": "number"},
+            "thickness": {"type": "number"},
+            "closed": {"type": "boolean", "description": "Join the last point back to the first."},
+            "openings": EDGE_OPENINGS,
+            "material": {"type": "string"},
+            "group": {"type": "string"},
+        },
+    ),
+    tool(
+        "build_arch",
+        "build.arch",
+        "Cut an arched opening through existing walls, or build an arch ring or an arched "
+        "wall panel. Round, segmental, pointed, horseshoe, elliptical and flat.",
+        {
+            "position": dict(VEC3, description="Middle of the opening at floor level."),
+            "panel": dict(BOUNDS, description="For mode 'wall': the panel to build."),
+            "width": {"type": "number"},
+            "rise": {"type": "number", "description": "How far the curve rises above the springing."},
+            "springing": {"type": "number", "description": "Height where the curve starts."},
+            "depth": {"type": "number", "description": "How far the cut reaches through the wall."},
+            "style": {
+                "type": "string",
+                "enum": ["round", "segmental", "pointed", "horseshoe", "elliptical", "flat"],
+            },
+            "mode": {
+                "type": "string",
+                "enum": ["cut", "void", "ring", "wall"],
+                "description": "'cut' carves existing geometry; 'void' leaves the cutter "
+                "for you to place; 'ring' builds voussoirs; 'wall' builds a panel with the "
+                "opening already in it.",
+            },
+            "axis": {"type": "string", "enum": ["x", "y"], "description": "Direction you walk through."},
+            "segments": {"type": "integer"},
+            "ring_depth": {"type": "number"},
+            "snap": {"type": "boolean"},
+            "material": {"type": "string"},
+            "group": {"type": "string"},
+        },
+    ),
+    tool(
+        "build_vault",
+        "build.vault",
+        "Build the solid above a curved ceiling, so the room below reads as vaulted: "
+        "barrel, groin, cloister, dome or half dome. Use this rather than build_roof for "
+        "anything the player stands under.",
+        {
+            "bounds": BOUNDS,
+            "style": {
+                "type": "string",
+                "enum": ["barrel", "groin", "cloister", "dome", "half_dome"],
+            },
+            "thickness": {"type": "number", "description": "Solid added above the crown."},
+            "axis": {"type": "string", "enum": ["x", "y"], "description": "Barrel: the way it runs."},
+            "segments": {"type": "integer"},
+            "rings": {"type": "integer", "description": "Dome: horizontal courses."},
+            "snap": {"type": "boolean"},
+            "material": {"type": "string"},
+            "group": {"type": "string"},
+        },
+        ["bounds"],
+    ),
+    tool(
+        "build_roof",
+        "build.roof",
+        "Build a roof as a solid mass on top of a footprint: gable, hip, shed, pyramid, "
+        "cone, spire, mansard or sawtooth. Sawtooth is the classic factory profile.",
+        {
+            "bounds": dict(BOUNDS, description="The building the roof sits on."),
+            "style": {
+                "type": "string",
+                "enum": ["gable", "hip", "shed", "pyramid", "cone", "spire", "mansard", "sawtooth"],
+            },
+            "peak_height": {"type": "number"},
+            "overhang": {"type": "number"},
+            "sides": {"type": "integer", "description": "Cone and spire."},
+            "bays": {"type": "integer", "description": "Sawtooth."},
+            "ridge_axis": {"type": "string", "enum": ["x", "y"]},
+            "snap": {"type": "boolean"},
+            "material": {"type": "string"},
+            "group": {"type": "string"},
+        },
+        ["bounds"],
+    ),
+    tool(
+        "build_column",
+        "build.column",
+        "Build one column or a whole colonnade - round, square, fluted or tapered, with "
+        "an optional base and capital.",
+        {
+            "position": VEC3,
+            "positions": {"type": "array", "items": VEC3},
+            "along": {
+                "type": "object",
+                "description": "A run of evenly spaced columns.",
+                "properties": {
+                    "from": VEC3,
+                    "to": VEC3,
+                    "count": {"type": "integer"},
+                    "spacing": {"type": "number"},
+                },
+                "required": ["from", "to"],
+            },
+            "height": {"type": "number"},
+            "radius": {"type": "number"},
+            "style": {"type": "string", "enum": ["round", "square", "fluted", "tapered"]},
+            "sides": {"type": "integer"},
+            "base": {"type": "boolean"},
+            "capital": {"type": "boolean"},
+            "snap": {"type": "boolean"},
+            "material": {"type": "string"},
+            "group": {"type": "string"},
+        },
+    ),
+    tool(
+        "build_catwalk",
+        "build.catwalk",
+        "Build a walkway with pipe railings along a path. Set deck false for railings on "
+        "their own, along a balcony edge or a stair.",
+        {
+            "path": {"type": "array", "items": VEC3},
+            "width": {"type": "number"},
+            "thickness": {"type": "number"},
+            "railings": {"type": "string", "enum": ["both", "left", "right", "none"]},
+            "railing_height": {"type": "number"},
+            "rail_thickness": {"type": "number"},
+            "post_spacing": {"type": "number"},
+            "posts": {"type": "boolean"},
+            "mid_rail": {"type": "boolean"},
+            "deck": {"type": "boolean"},
+            "material": {"type": "string"},
+            "group": {"type": "string"},
+        },
+        ["path"],
     ),
     # ---- non-visual and visual inspection --------------------------------------------
     tool(
@@ -1132,8 +1368,12 @@ def handle(client: TrenchBroomClient, message: dict) -> dict | None:
                     "in world units, Quake convention, +z up. Start with map_status. "
                     "Prefer query_nodes, pick_ray and pick_grid over screenshots when you "
                     "need facts rather than a look. Look in prefab_list before building props out of "
-                    "brushes by hand. Group multi-step edits into tb_batch "
-                    "so they undo as one step and roll back cleanly on failure."
+                    "brushes by hand, and use build_room's 'footprint', build_wall, build_arch, "
+                    "build_vault and build_roof rather than assembling curves and peaks out of "
+                    "boxes. Curved and angled shapes land on fractional coordinates; select them "
+                    "and call edit_vertices with action 'snap' to put them back on the grid. "
+                    "Group multi-step edits into tb_batch so they undo as one step and roll back "
+                    "cleanly on failure."
                 ),
             },
         }

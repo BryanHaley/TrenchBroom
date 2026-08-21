@@ -2,10 +2,12 @@ add_library(TbMcpLib STATIC)
 
 target_sources(TbMcpLib
   PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/McpArchitecture.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpArgs.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpBuildUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpCommands.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpCommandsBrushes.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/McpCommandsArchitecture.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpCommandsBuild.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpCommandsEntities.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpCommandsGeometry.cpp
@@ -23,11 +25,13 @@ target_sources(TbMcpLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpPrefabLibrary.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpQuery.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpSerialize.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/McpShapes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpServer.cpp
 
   PUBLIC FILE_SET headers TYPE HEADERS
     BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/include
     FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpArchitecture.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpArgs.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpBuildUtils.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpCommands.h
@@ -38,6 +42,7 @@ target_sources(TbMcpLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpPrefabLibrary.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpQuery.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpSerialize.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpShapes.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpServer.h
 )
 

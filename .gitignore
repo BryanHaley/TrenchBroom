@@ -21,3 +21,7 @@ Thumbs.db
 
 app/resources/documentation/help/index.html
 
+
+# Python bytecode from the MCP bridge
+__pycache__/
+*.pyc

@@ -32,7 +32,10 @@
 #include "mdl/Node.h"
 #include "mdl/WorldNode.h"
 
+#include <fmt/format.h>
+
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace tb::mcp
@@ -101,6 +104,44 @@ std::vector<WallPiece> splitWall(
     }
   }
 
+  return result;
+}
+
+namespace
+{
+/** Enough for a detailed dome; far short of anything that would wedge the editor. */
+constexpr auto MaxBrushesPerCall = 600u;
+} // namespace
+
+std::vector<mdl::Brush> buildBrushes(
+  const mdl::BrushBuilder& builder,
+  const shapes::BrushSet& brushSets,
+  const std::string& material,
+  const std::string& what)
+{
+  if (brushSets.empty())
+  {
+    throwMcpError("{} produced no geometry - check the sizes you passed", what);
+  }
+  if (brushSets.size() > MaxBrushesPerCall)
+  {
+    throwMcpError(
+      "{} would need {} brushes, which is past the {} brush limit for one call - reduce "
+      "the segment, ring or bay count",
+      what,
+      brushSets.size(),
+      MaxBrushesPerCall);
+  }
+
+  auto result = std::vector<mdl::Brush>{};
+  result.reserve(brushSets.size());
+  for (size_t i = 0u; i < brushSets.size(); ++i)
+  {
+    result.push_back(requireValue(
+      builder.createBrush(brushSets[i], material),
+      fmt::format(
+        "could not build piece {} of {} of {}", i + 1u, brushSets.size(), what)));
+  }
   return result;
 }
 

@@ -109,6 +109,7 @@ McpCommandRegistry createCommandRegistry()
   registerViewCommands(registry);
   registerBuildCommands(registry);
   registerPrefabCommands(registry);
+  registerArchitectureCommands(registry);
   return registry;
 }
 

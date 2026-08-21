@@ -76,7 +76,26 @@ libraries by text, category, tag or maximum size; `prefab_place` drops one into 
 grouped and correctly aligned. A crate, a working charger, a rideable train or a cliff
 face is one call, not fifty brushes.
 
-**Build the shell with the generators.** `build_room` produces a hollow room from clean axis-aligned
+**Build the shell with the generators.** There is a vocabulary of architectural shapes
+rather than just boxes:
+
+| Tool | Covers |
+| --- | --- |
+| `build_room` | Rooms on any outline - rectangle, L, T, U, cross, trapezoid, octagon, ellipse, or explicit points - with openings cut into named walls or numbered edges. |
+| `build_wall` | Free-standing walls along a path or an arc, so curved and angled walls are one call. |
+| `build_arch` | Arched openings: round, segmental, pointed, horseshoe, elliptical, flat. Cut them through existing walls, build the ring of voussoirs, or build a wall panel with the opening already in it. |
+| `build_vault` | The solid above a curved ceiling: barrel, groin, cloister, dome, half dome. |
+| `build_roof` | Solid roofs: gable, hip, shed, pyramid, cone, spire, mansard, sawtooth. |
+| `build_column` | One column or a whole colonnade - round, square, fluted, tapered, with base and capital. |
+| `build_catwalk` | Walkways with pipe railings; deck off gives railings alone. |
+| `build_stairs` | Straight flights, floating slabs, spiral stairs and ramps. |
+| `brush_create` | Solid primitives: box, cylinder, cone, sphere, arch, pyramid, frustum, n-sided prism, wedge, torus. |
+
+Arched openings are computed as piers and spandrels rather than carved, so walls stay
+tidy. Curved and angled shapes land on fractional coordinates by nature; select them and
+call `edit_vertices` with action `snap` to put them back on the grid.
+
+`build_room` also produces a hollow room from clean axis-aligned
 brushes, with doors and windows computed analytically rather than carved with CSG — so the
 walls stay tidy and nothing else in the map gets cut. `build_hallway` connects two points
 and stops exactly where you tell it, so it butts against the rooms instead of overlapping

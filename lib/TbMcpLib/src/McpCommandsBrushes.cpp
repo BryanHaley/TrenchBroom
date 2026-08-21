@@ -27,6 +27,7 @@
 #include "mcp/McpError.h"
 #include "mcp/McpJson.h"
 #include "mcp/McpSerialize.h"
+#include "mcp/McpShapes.h"
 #include "mdl/Brush.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFace.h"
@@ -82,6 +83,11 @@ QJsonValue brushCreate(McpContext& context, const McpArgs& args)
      "sphere",
      "icosphere",
      "arch",
+     "pyramid",
+     "frustum",
+     "prism",
+     "wedge",
+     "torus",
      "from_points"},
     "cuboid");
 
@@ -91,7 +97,65 @@ QJsonValue brushCreate(McpContext& context, const McpArgs& args)
 
   auto brushes = std::vector<mdl::Brush>{};
 
-  if (shape == "from_points")
+  // The solid primitives are generated as point sets and hulled, which is how a pyramid
+  // or a wedge ends up as a single brush rather than a stack of slabs.
+  const auto fromShapeLibrary = [&](shapes::BrushSet&& set, const std::string& what) {
+    for (auto& brush : buildBrushes(builder, set, material, what))
+    {
+      brushes.push_back(std::move(brush));
+    }
+    unused(what);
+  };
+
+  if (
+    shape == "pyramid" || shape == "frustum" || shape == "prism" || shape == "wedge"
+    || shape == "torus")
+  {
+    auto bounds = args.requireBounds("bounds");
+    if (args.boolean("snap", false))
+    {
+      bounds = snapBounds(map, bounds);
+    }
+    requireNonDegenerate(bounds, "bounds");
+
+    const auto sides = args.count("sides", shape == "pyramid" ? 4u : 8u);
+    const auto rotation = args.number("rotation", 0.0);
+
+    if (shape == "pyramid")
+    {
+      fromShapeLibrary(shapes::pyramid(bounds, sides, rotation), "the pyramid");
+    }
+    else if (shape == "frustum")
+    {
+      fromShapeLibrary(
+        shapes::frustum(bounds, args.number("top_scale", 0.5), sides, rotation),
+        "the frustum");
+    }
+    else if (shape == "prism")
+    {
+      fromShapeLibrary(shapes::frustum(bounds, 1.0, sides, rotation), "the prism");
+    }
+    else if (shape == "wedge")
+    {
+      fromShapeLibrary(
+        shapes::wedge(
+          bounds, args.axis("axis", vm::axis::x), args.boolean("flip", false)),
+        "the wedge");
+    }
+    else
+    {
+      const auto radius = std::min(bounds.size().x(), bounds.size().y()) / 2.0;
+      fromShapeLibrary(
+        shapes::torus(
+          bounds.center(),
+          args.number("radius", radius),
+          args.number("tube_radius", bounds.size().z() / 2.0),
+          args.count("segments", 16u),
+          args.count("tube_sides", 8u)),
+        "the ring");
+    }
+  }
+  else if (shape == "from_points")
   {
     const auto points = args.vec3Array("points");
     if (points.size() < 4u)

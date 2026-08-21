@@ -19,11 +19,11 @@
 
 #pragma once
 
+#include "mcp/McpShapes.h"
 #include "mdl/BrushBuilder.h"
 
 #include "vm/bbox.h"
 
-#include <array>
 #include <string>
 #include <vector>
 
@@ -61,6 +61,16 @@ std::vector<WallPiece> splitWall(
   double zMin,
   double zMax,
   const std::vector<Opening>& openings);
+
+/**
+ * Turns generated point sets into brushes. Each point set becomes one brush via its
+ * convex hull, and the count is capped so a mis-typed segment count cannot flood the map.
+ */
+std::vector<mdl::Brush> buildBrushes(
+  const mdl::BrushBuilder& builder,
+  const shapes::BrushSet& brushSets,
+  const std::string& material,
+  const std::string& what);
 
 /** A BrushBuilder configured with the map's format, bounds and default face attributes.
  */

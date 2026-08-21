@@ -231,6 +231,15 @@ std::optional<vm::vec2f> McpArgs::optionalVec2(const std::string& key) const
   return has(key) ? std::optional{requireVec2(key)} : std::nullopt;
 }
 
+vm::vec2d McpArgs::requireVec2d(const std::string& key) const
+{
+  if (!has(key))
+  {
+    fail(key, "a 2d point [x, y]");
+  }
+  return vec2dFromJson(value(key), pathOf(key));
+}
+
 vm::bbox3d McpArgs::requireBounds(const std::string& key) const
 {
   if (!has(key))
