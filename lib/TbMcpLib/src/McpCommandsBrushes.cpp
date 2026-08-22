@@ -240,6 +240,7 @@ QJsonValue brushCreate(McpContext& context, const McpArgs& args)
   }
 
   auto transaction = mdl::Transaction{map, "Create " + shape};
+  const auto collisions = applyCollisionPolicy(context, map, brushes, args, "the brush");
   const auto added = addBrushes(map, std::move(brushes), args.boolean("select", true));
   if (added.empty())
   {
@@ -248,10 +249,15 @@ QJsonValue brushCreate(McpContext& context, const McpArgs& args)
   }
   transaction.commit();
 
-  return QJsonObject{
+  auto json = QJsonObject{
     {"created", static_cast<int>(added.size())},
     {"brushes", toJson(context, toNodeVector(added), Detail::Summary)},
   };
+  for (auto it = collisions.begin(); it != collisions.end(); ++it)
+  {
+    json[it.key()] = it.value();
+  }
+  return json;
 }
 
 QJsonValue csg(McpContext& context, const McpArgs& args)
@@ -462,7 +468,9 @@ void registerBrushCommands(McpCommandRegistry& registry)
     {"brush.create",
      "Create brush geometry: a box, cylinder, cone, sphere, arch, or a convex hull of "
      "points",
-     "shape?, bounds | points, material?, axis?, sides?, thickness?, snap?, select?"},
+     "shape?, bounds | points, material?, axis?, sides?, segments?, rings?, radius?, "
+     "tube_radius?, tube_sides?, top_scale?, rotation?, flip?, iterations?, "
+     "thickness?, snap?, select?, collide?, joint_tolerance?, collide_limit?, min_length?"},
     brushCreate);
 
   registry.add(
@@ -474,9 +482,11 @@ void registerBrushCommands(McpCommandRegistry& registry)
 
   registry.add(
     {"face.attributes",
-     "Change material, UV offset/scale/rotation and surface flags on the selected faces",
+     "Change material, UV offset/scale/rotation and surface flags on the selected "
+     "faces",
      "material?, offset?, scale?, rotation?, surface_flags?, surface_flag_names?, "
-     "surface_contents?, content_flag_names?, surface_value?, axis?, mode?"},
+     "surface_contents?, content_flag_names?, surface_value?, flags_as_bits?, axis?, "
+     "mode?"},
     faceAttributes);
 
   registry.add(

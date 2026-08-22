@@ -493,7 +493,7 @@ void registerPrefabCommands(McpCommandRegistry& registry)
      "Full detail for one or more prefabs: entities, break materials, textures and "
      "source "
      "bounds",
-     "id"},
+     "id, filter?"},
     describe);
 
   registry.add(

@@ -88,12 +88,50 @@ bool McpServer::listen(const quint16 port)
   return true;
 }
 
+namespace
+{
+
+/** True if something is already accepting connections on this loopback port. */
+bool portIsLive(const quint16 port)
+{
+  auto probe = QTcpSocket{};
+  probe.connectToHost(QHostAddress::LocalHost, port);
+  const auto connected = probe.waitForConnected(150);
+  probe.abort();
+  return connected;
+}
+
+} // namespace
+
 void McpServer::writePortFile() const
 {
+  const auto ours = m_tcpServer->serverPort();
+
+  // The port file is shared by every instance, and a client with no port configured
+  // follows it. A second editor must not redirect clients away from the first, but a file
+  // left behind by an instance that was killed must not strand them either - so it is
+  // claimed only when it is absent, already ours, or pointing at nothing.
+  auto existing = QFile{portFilePath()};
+  if (existing.exists() && existing.open(QIODevice::ReadOnly | QIODevice::Text))
+  {
+    auto ok = false;
+    const auto recorded = existing.readAll().trimmed().toUShort(&ok);
+    existing.close();
+
+    if (ok && recorded != ours && portIsLive(recorded))
+    {
+      qInfo().noquote()
+        << "Another TrenchBroom is serving MCP on port" << recorded
+        << "- leaving it as the one clients find. This instance is on port" << ours
+        << "; point a client at it explicitly to use it.";
+      return;
+    }
+  }
+
   auto file = QFile{portFilePath()};
   if (file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
   {
-    file.write(QByteArray::number(m_tcpServer->serverPort()));
+    file.write(QByteArray::number(ours));
   }
   else
   {
@@ -104,6 +142,19 @@ void McpServer::writePortFile() const
 
 void McpServer::removePortFile() const
 {
+  // Only clear the file if it still points at this instance; another editor may have
+  // claimed it since.
+  auto file = QFile{portFilePath()};
+  if (file.open(QIODevice::ReadOnly | QIODevice::Text))
+  {
+    auto ok = false;
+    const auto recorded = file.readAll().trimmed().toUShort(&ok);
+    file.close();
+    if (ok && m_tcpServer && recorded != m_tcpServer->serverPort())
+    {
+      return;
+    }
+  }
   QFile::remove(portFilePath());
 }
 

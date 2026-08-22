@@ -39,6 +39,10 @@ class MapWindow;
 
 namespace tb::mcp
 {
+namespace nav
+{
+class NavCache;
+}
 class McpCommandRegistry;
 class McpNodeRegistry;
 
@@ -56,6 +60,7 @@ private:
   ui::AppController& m_appController;
   const McpCommandRegistry* m_registry = nullptr;
   std::unique_ptr<McpNodeRegistry> m_nodeRegistry;
+  std::unique_ptr<nav::NavCache> m_navCache;
 
 public:
   explicit McpContext(ui::AppController& appController);
@@ -72,6 +77,10 @@ public:
   ui::MapViewBase& requireMapView();
 
   McpNodeRegistry& nodeRegistry();
+
+  /** The cached walkable height field for the open map, built on first use. */
+  nav::NavCache& navCache();
+
   uint64_t idFor(const mdl::Node& node);
   mdl::Node& requireNode(uint64_t id);
   std::vector<mdl::Node*> requireNodes(const std::vector<uint64_t>& ids);

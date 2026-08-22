@@ -20,6 +20,7 @@
 #include "mcp/McpContext.h"
 
 #include "mcp/McpError.h"
+#include "mcp/McpNavigation.h"
 #include "mcp/McpNodeRegistry.h"
 #include "mdl/Map.h"
 #include "ui/AppController.h"
@@ -89,6 +90,19 @@ McpNodeRegistry& McpContext::nodeRegistry()
     m_nodeRegistry = std::make_unique<McpNodeRegistry>(map);
   }
   return *m_nodeRegistry;
+}
+
+nav::NavCache& McpContext::navCache()
+{
+  auto& map = requireMap();
+
+  // Same rule as the node registry: a height field only describes the map it was sampled
+  // from, so reloading the document starts a fresh one.
+  if (!m_navCache || &m_navCache->map() != &map)
+  {
+    m_navCache = std::make_unique<nav::NavCache>(map);
+  }
+  return *m_navCache;
 }
 
 uint64_t McpContext::idFor(const mdl::Node& node)

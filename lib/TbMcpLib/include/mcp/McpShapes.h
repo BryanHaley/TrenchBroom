@@ -68,6 +68,9 @@ BrushPoints orientedBox(
 // Outlines - the plan shapes a room or mass is built on
 // --------------------------------------------------------------------------------------
 
+/** The eight corners of an axis-aligned box - the simplest brush there is. */
+BrushPoints boxPoints(const vm::bbox3d& box);
+
 /** Points around an ellipse. `sides` of 8 gives an octagon, 4 a diamond. */
 std::vector<vm::vec2d> ellipseOutline(
   const vm::vec2d& center, const vm::vec2d& radii, size_t sides, double rotationDegrees);

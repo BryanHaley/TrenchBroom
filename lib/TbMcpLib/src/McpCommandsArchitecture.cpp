@@ -27,6 +27,7 @@
 #include "mcp/McpContext.h"
 #include "mcp/McpError.h"
 #include "mcp/McpJson.h"
+#include "mcp/McpNavigation.h"
 #include "mcp/McpSerialize.h"
 #include "mcp/McpShapes.h"
 #include "mdl/Brush.h"
@@ -43,6 +44,7 @@
 #include "vm/scalar.h"
 
 #include <string>
+#include <algorithm>
 #include <vector>
 
 namespace tb::mcp
@@ -60,6 +62,10 @@ QJsonValue finish(
 {
   const auto count = static_cast<int>(brushes.size());
 
+  const auto uvPolicy = args.enumValue("uv", {"keep", "fit", "align"}, "keep");
+  const auto collisions = applyCollisionPolicy(context, map, brushes, args, what);
+  const auto builtCount = static_cast<int>(brushes.size());
+
   auto transaction = mdl::Transaction{map, what};
   const auto brushNodes = addBrushes(map, std::move(brushes), true);
   if (brushNodes.empty())
@@ -68,8 +74,15 @@ QJsonValue finish(
     throwMcpError("{} could not be added to the map", what);
   }
 
+  // While the new brushes are still the selection, before grouping takes them out of it.
+  applyUvPolicy(map, uvPolicy);
+
   auto json = extra;
-  json["brush_count"] = count;
+  json["brush_count"] = builtCount;
+  for (auto it = collisions.begin(); it != collisions.end(); ++it)
+  {
+    json[it.key()] = it.value();
+  }
 
   if (const auto groupName = args.optionalString("group"))
   {
@@ -368,6 +381,86 @@ QJsonValue buildColumn(McpContext& context, const McpArgs& args)
     QJsonObject{{"columns", static_cast<int>(positions.size())}});
 }
 
+/**
+ * Where a run of railing is actually needed along one edge of a deck. An edge only needs
+ * guarding where stepping off it means falling: against a wall, or where the deck runs on
+ * into another deck or the floor at the same level, a railing is wrong - it fences off
+ * the very connection the catwalk was built to make.
+ */
+struct RailRun
+{
+  vm::vec3d from;
+  vm::vec3d to;
+};
+
+std::vector<RailRun> freeEdgeRuns(
+  mdl::Map& map,
+  const std::vector<vm::vec3d>& edge,
+  const double deckZ,
+  const double sideSign,
+  const double probeDistance,
+  const double stepHeight,
+  const double railingHeight)
+{
+  constexpr auto SampleStep = 16.0;
+
+  auto runs = std::vector<RailRun>{};
+  auto runStart = std::optional<vm::vec3d>{};
+  auto lastFree = vm::vec3d{};
+
+  for (auto i = size_t{0}; i + 1u < edge.size(); ++i)
+  {
+    const auto& from = edge[i];
+    const auto& to = edge[i + 1u];
+    const auto along = to - from;
+    const auto length = vm::length(vm::vec3d{along.x(), along.y(), 0});
+    if (length < 1e-6)
+    {
+      continue;
+    }
+    const auto direction = vm::normalize(vm::vec3d{along.x(), along.y(), 0});
+    const auto outward = vm::cross(direction, vm::vec3d{0, 0, 1}) * sideSign;
+    const auto steps = std::max(1, static_cast<int>(std::ceil(length / SampleStep)));
+
+    for (auto step = 0; step <= steps; ++step)
+    {
+      const auto t = static_cast<double>(step) / static_cast<double>(steps);
+      const auto here = from + direction * (length * t);
+      const auto probe = here + outward * probeDistance;
+
+      // A wall beside the deck already stops the player; so does a surface they can just
+      // walk onto. Only a genuine drop needs a rail.
+      const auto blocked = nav::isSolidAt(map, vm::vec3d{probe.x(), probe.y(), deckZ + railingHeight / 2.0});
+      const auto floor = nav::floorBelow(map, vm::vec3d{probe.x(), probe.y(), deckZ + 1.0});
+      const auto continues = floor && std::abs(*floor - deckZ) <= stepHeight;
+      const auto free = !blocked && !continues;
+
+      if (free)
+      {
+        if (!runStart)
+        {
+          runStart = here;
+        }
+        lastFree = here;
+      }
+      else if (runStart)
+      {
+        if (vm::length(lastFree - *runStart) > SampleStep)
+        {
+          runs.push_back({*runStart, lastFree});
+        }
+        runStart.reset();
+      }
+    }
+  }
+
+  if (runStart && vm::length(lastFree - *runStart) > SampleStep)
+  {
+    runs.push_back({*runStart, lastFree});
+  }
+  return runs;
+}
+
 QJsonValue buildCatwalk(McpContext& context, const McpArgs& args)
 {
   auto& map = context.requireMap();
@@ -383,10 +476,13 @@ QJsonValue buildCatwalk(McpContext& context, const McpArgs& args)
   const auto width = args.number("width", 96.0);
   const auto thickness = args.number("thickness", 8.0);
   const auto railings =
-    args.enumValue("railings", {"both", "left", "right", "none"}, "both");
+    args.enumValue("railings", {"auto", "both", "left", "right", "none"}, "auto");
   const auto railingHeight = args.number("railing_height", 48.0);
   const auto railThickness = args.number("rail_thickness", 4.0);
   const auto withDeck = args.boolean("deck", true);
+  const auto withSupports = args.boolean("supports", false);
+  const auto supportSpacing = args.number("support_spacing", 256.0);
+  const auto supportSize = args.number("support_size", 16.0);
 
   auto brushSets = shapes::BrushSet{};
   if (withDeck)
@@ -397,23 +493,46 @@ QJsonValue buildCatwalk(McpContext& context, const McpArgs& args)
     }
   }
 
+  const auto offset = width / 2.0 - railThickness / 2.0;
+  const auto normalAt = [&](const size_t from, const size_t to) {
+    const auto direction = vm::normalize(
+      vm::vec3d{path[to].x() - path[from].x(), path[to].y() - path[from].y(), 0});
+    return vm::cross(direction, vm::vec3d{0, 0, 1});
+  };
+
+  const auto sideOf = [&](const double sign) {
+    const auto last = path.size() - 1u;
+    auto side = std::vector<vm::vec3d>{};
+    for (size_t i = 0u; i < path.size(); ++i)
+    {
+      // Offset each vertex perpendicular to the deck. The two segments meeting at a
+      // corner have different normals, so the corner has to be mitered along their
+      // bisector - offsetting it by just one of them leaves the next rail running
+      // diagonally across the deck instead of along its edge.
+      const auto incoming = i > 0u ? normalAt(i - 1u, i) : normalAt(0u, 1u);
+      const auto outgoing = i < last ? normalAt(i, i + 1u) : normalAt(last - 1u, last);
+
+      auto across = incoming;
+      auto scale = offset;
+      if (const auto bisector = incoming + outgoing; vm::length(bisector) > 1e-6)
+      {
+        across = vm::normalize(bisector);
+        // 1/cos(half the turn) is what keeps the two offset edges meeting at the
+        // corner; cap it so a hairpin turn throws out a bounded miter, not a spike.
+        scale = offset / std::max(vm::dot(across, incoming), 0.25);
+      }
+      side.push_back(path[i] + across * (scale * sign));
+    }
+    return side;
+  };
+
+  auto railedRuns = 0;
   if (railings != "none")
   {
-    // Rails run along the deck edges, inset by half their own thickness so they sit on
-    // the deck rather than hanging off it.
-    const auto offset = width / 2.0 - railThickness / 2.0;
-    const auto sideOf = [&](const double sign) {
-      auto side = std::vector<vm::vec3d>{};
-      for (size_t i = 0u; i < path.size(); ++i)
-      {
-        const auto& a = path[i == 0u ? 0u : i - 1u];
-        const auto& b = path[i == 0u ? 1u : i];
-        const auto direction = vm::normalize(vm::vec3d{b.x() - a.x(), b.y() - a.y(), 0});
-        const auto across = vm::cross(direction, vm::vec3d{0, 0, 1});
-        side.push_back(path[i] + across * (offset * sign));
-      }
-      return side;
-    };
+    const auto postSpacing = args.number("post_spacing", 64.0);
+    const auto midRail = args.boolean("mid_rail", true);
+    const auto posts = args.boolean("posts", true);
+    const auto stepHeight = args.number("step_height", 18.0);
 
     for (const auto sign : {1.0, -1.0})
     {
@@ -421,18 +540,99 @@ QJsonValue buildCatwalk(McpContext& context, const McpArgs& args)
       {
         continue;
       }
-      for (auto& brush : shapes::railingAlong(
-             sideOf(sign),
-             railingHeight,
-             args.number("post_spacing", 64.0),
-             railThickness,
-             args.boolean("mid_rail", true),
-             args.boolean("posts", true),
-             false))
+
+      const auto edge = sideOf(sign);
+      auto runs = std::vector<RailRun>{};
+      if (railings == "auto")
       {
-        brushSets.push_back(std::move(brush));
+        // Probe just past the rail, so the test is about what is beyond the deck rather
+        // than about the deck itself.
+        runs = freeEdgeRuns(
+          map,
+          edge,
+          path.front().z(),
+          sign,
+          railThickness / 2.0 + 8.0,
+          stepHeight,
+          railingHeight);
+      }
+      else
+      {
+        for (auto i = size_t{0}; i + 1u < edge.size(); ++i)
+        {
+          runs.push_back({edge[i], edge[i + 1u]});
+        }
+      }
+
+      for (const auto& run : runs)
+      {
+        ++railedRuns;
+        for (auto& brush : shapes::railingAlong(
+               {run.from, run.to},
+               railingHeight,
+               postSpacing,
+               railThickness,
+               midRail,
+               posts,
+               false))
+        {
+          brushSets.push_back(std::move(brush));
+        }
       }
     }
+  }
+
+  auto supportCount = 0;
+  if (withSupports)
+  {
+    // A walkway hanging in mid air reads as a mistake. Drop a post wherever there is
+    // something below to land on, and skip the spots where there is not rather than
+    // running a column into the void.
+    const auto deckZ = path.front().z() - thickness;
+    auto travelled = 0.0;
+    for (auto i = size_t{0}; i + 1u < path.size(); ++i)
+    {
+      const auto along = path[i + 1u] - path[i];
+      const auto length = vm::length(vm::vec3d{along.x(), along.y(), 0});
+      if (length < 1e-6)
+      {
+        continue;
+      }
+      const auto direction = vm::normalize(vm::vec3d{along.x(), along.y(), 0});
+
+      for (auto at = (i == 0u ? supportSpacing / 2.0 : travelled); at < length;
+           at += supportSpacing)
+      {
+        const auto here = path[i] + direction * at;
+        const auto floor = nav::floorBelow(map, vm::vec3d{here.x(), here.y(), deckZ - 1.0});
+        if (!floor || deckZ - *floor < supportSize)
+        {
+          continue;
+        }
+        ++supportCount;
+        const auto half = supportSize / 2.0;
+        brushSets.push_back(shapes::boxPoints(vm::bbox3d{
+          vm::vec3d{here.x() - half, here.y() - half, *floor},
+          vm::vec3d{here.x() + half, here.y() + half, deckZ}}));
+      }
+      travelled = std::fmod(travelled + length, supportSpacing);
+    }
+  }
+
+  auto extra = QJsonObject{};
+  if (railings == "auto")
+  {
+    extra["railing_runs"] = railedRuns;
+    if (railedRuns == 0)
+    {
+      extra["note"] =
+        "no railing was needed: every edge of this deck either meets a wall or runs on "
+        "into a surface at the same level";
+    }
+  }
+  if (withSupports)
+  {
+    extra["supports"] = supportCount;
   }
 
   return finish(
@@ -440,7 +640,8 @@ QJsonValue buildCatwalk(McpContext& context, const McpArgs& args)
     map,
     buildBrushes(builder, brushSets, material, "the catwalk"),
     args,
-    withDeck ? "Build Catwalk" : "Build Railing");
+    withDeck ? "Build Catwalk" : "Build Railing",
+    extra);
 }
 
 } // namespace
@@ -451,43 +652,46 @@ void registerArchitectureCommands(McpCommandRegistry& registry)
     {"build.wall",
      "Build a wall along a path or an arc, with door and window openings cut into named "
      "segments - the way to make curved and angled walls",
-     "path | arc, height?, thickness?, closed?, openings?, material?, group?"},
+     "path | arc, height?, thickness?, closed?, openings?, material?, group?, uv?, collide?, joint_tolerance?, collide_limit?, min_length?"},
     buildWall);
 
   registry.add(
     {"build.arch",
      "Cut an arched opening, or build an arch ring or an arched wall panel. Styles: "
-     "round, "
-     "segmental, pointed, horseshoe, elliptical, flat",
-     "position | panel, width?, rise?, springing?, depth?, style?, mode?, axis?, "
-     "segments?"},
+     "round, segmental, pointed, horseshoe, elliptical, flat",
+     "position | panel, width?, rise?, springing?, depth?, ring_depth?, style?, mode?, "
+     "axis?, segments?, material?, snap?, uv?, collide?, joint_tolerance?, collide_limit?, min_length?"},
     buildArch);
 
   registry.add(
     {"build.vault",
-     "Build the solid above a curved ceiling: barrel, groin, cloister, dome or half dome",
-     "bounds, style?, thickness?, axis?, segments?, rings?, material?, group?"},
+     "Build the solid above a curved ceiling: barrel, groin, cloister, dome or half "
+     "dome",
+     "bounds, style?, thickness?, axis?, segments?, rings?, material?, group?, snap?, uv?, collide?, joint_tolerance?, collide_limit?, min_length?"},
     buildVault);
 
   registry.add(
     {"build.roof",
      "Build a roof as a solid mass: gable, hip, shed, pyramid, cone, spire, mansard or "
      "sawtooth",
-     "bounds, style?, peak_height?, overhang?, sides?, bays?, ridge_axis?, material?"},
+     "bounds, style?, peak_height?, overhang?, sides?, bays?, ridge_axis?, material?, "
+     "snap?, uv?, collide?, joint_tolerance?, collide_limit?, min_length?"},
     buildRoof);
 
   registry.add(
     {"build.column",
      "Build one column or a whole colonnade, round, square, fluted or tapered, with an "
      "optional base and capital",
-     "position | positions | along, height?, radius?, style?, sides?, base?, capital?"},
+     "position | positions | along, height?, radius?, style?, sides?, base?, capital?, "
+     "material?, snap?, uv?, collide?, joint_tolerance?, collide_limit?, min_length?"},
     buildColumn);
 
   registry.add(
     {"build.catwalk",
      "Build a walkway with pipe railings along a path; set deck false for railings alone",
-     "path, width?, thickness?, railings?, railing_height?, post_spacing?, deck?, "
-     "material?"},
+     "path, width?, thickness?, railings?, railing_height?, rail_thickness?, "
+     "post_spacing?, mid_rail?, posts?, deck?, supports?, support_spacing?, "
+     "support_size?, step_height?, material?, group?, snap?, uv?, collide?, joint_tolerance?, collide_limit?, min_length?"},
     buildCatwalk);
 }
 

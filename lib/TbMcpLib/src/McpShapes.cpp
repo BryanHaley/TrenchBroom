@@ -28,6 +28,22 @@
 
 namespace tb::mcp::shapes
 {
+BrushPoints boxPoints(const vm::bbox3d& box)
+{
+  auto points = BrushPoints{};
+  for (const auto x : {box.min.x(), box.max.x()})
+  {
+    for (const auto y : {box.min.y(), box.max.y()})
+    {
+      for (const auto z : {box.min.z(), box.max.z()})
+      {
+        points.push_back(vm::vec3d{x, y, z});
+      }
+    }
+  }
+  return points;
+}
+
 namespace
 {
 
@@ -898,21 +914,6 @@ double vaultHeight(const double offset, const double halfSpan, const double rise
   return k >= 1.0 ? 0.0 : rise * std::sqrt(1.0 - k * k);
 }
 
-BrushPoints boxPoints(const vm::bbox3d& box)
-{
-  auto points = BrushPoints{};
-  for (const auto x : {box.min.x(), box.max.x()})
-  {
-    for (const auto y : {box.min.y(), box.max.y()})
-    {
-      for (const auto z : {box.min.z(), box.max.z()})
-      {
-        points.push_back(vm::vec3d{x, y, z});
-      }
-    }
-  }
-  return points;
-}
 
 BrushSet barrelVault(
   const vm::bbox3d& bounds,

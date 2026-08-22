@@ -5,6 +5,7 @@ target_sources(TbMcpLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_McpArgs.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_McpBuildUtils.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_McpJson.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_McpNavigation.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_McpPrefabLibrary.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_McpShapes.cpp
 )
@@ -17,6 +18,7 @@ target_link_libraries(TbMcpLibTest
     PrecompileStdHeaders
     Catch2::Catch2WithMain
     TbMcpLib
+    TbMdlTestUtilsLib
 )
 
 # Copy fixtures next to the test binary; the library is exercised through real files on

@@ -27,6 +27,7 @@
 #include "mcp/McpContext.h"
 #include "mcp/McpError.h"
 #include "mcp/McpJson.h"
+#include "mcp/McpNavigation.h"
 #include "mcp/McpSerialize.h"
 #include "mcp/McpShapes.h"
 #include "mdl/Brush.h"
@@ -130,7 +131,10 @@ QJsonValue finishBuild(
     throwMcpError("{} produced no geometry - check the sizes you passed", what);
   }
 
-  const auto brushCount = static_cast<int>(brushes.size());
+  auto brushCount = static_cast<int>(brushes.size());
+
+  const auto collisions = applyCollisionPolicy(context, map, brushes, args, what);
+  brushCount = static_cast<int>(brushes.size());
 
   auto transaction = mdl::Transaction{map, what};
   const auto brushNodes = addBrushes(map, std::move(brushes), true);
@@ -140,7 +144,13 @@ QJsonValue finishBuild(
     throwMcpError("{} could not be added to the map", what);
   }
 
+  applyUvPolicy(map, args.enumValue("uv", {"keep", "fit", "align"}, "keep"));
+
   auto json = QJsonObject{{"brush_count", brushCount}};
+  for (auto it = collisions.begin(); it != collisions.end(); ++it)
+  {
+    json[it.key()] = it.value();
+  }
 
   // Grouping reparents the brushes, which retires their node ids, so the ids are only
   // read out once the geometry has reached its final home.
@@ -553,6 +563,226 @@ QJsonValue buildHallway(McpContext& context, const McpArgs& args)
     "Build Hallway");
 }
 
+/**
+ * Joins two spaces and makes sure the join is real.
+ *
+ * Building a corridor between two rooms is two jobs, not one: the corridor has to exist,
+ * and the walls it runs into have to be opened where it meets them. Doing those
+ * separately is what produces the two failures that look opposite but share a cause - a
+ * corridor that stops short of a wall and connects nothing, and a corridor pushed through
+ * a wall so the two overlap. Cutting the opening from the corridor's own volume makes
+ * both impossible, because the hole and the corridor are the same shape by construction.
+ */
+QJsonValue buildConnect(McpContext& context, const McpArgs& args)
+{
+  auto& map = context.requireMap();
+  const auto thickness = wallThickness(map, args);
+
+  const auto from = args.requireVec3("from");
+  const auto to = args.requireVec3("to");
+  const auto width = args.number("width", 128.0);
+  const auto height = args.number("height", 192.0);
+
+  if (width <= 0.0 || height <= 0.0)
+  {
+    throw McpError{"width/height: expected positive interior dimensions"};
+  }
+
+  const auto delta = to - from;
+  if (std::abs(delta.x()) < 1.0 && std::abs(delta.y()) < 1.0)
+  {
+    throw McpError{
+      "from/to: a connection needs horizontal length - the two points are on top of each "
+      "other"};
+  }
+
+  const auto alongX = std::abs(delta.x()) >= std::abs(delta.y());
+  const auto axisMin = std::min(alongX ? from.x() : from.y(), alongX ? to.x() : to.y());
+  const auto axisMax = std::max(alongX ? from.x() : from.y(), alongX ? to.x() : to.y());
+  const auto crossCenter = alongX ? (from.y() + to.y()) / 2.0 : (from.x() + to.x()) / 2.0;
+  const auto floorZ = std::min(from.z(), to.z());
+
+  const auto interior =
+    alongX
+      ? vm::bbox3d{
+          vm::vec3d{axisMin, crossCenter - width / 2.0, floorZ},
+          vm::vec3d{axisMax, crossCenter + width / 2.0, floorZ + height}}
+      : vm::bbox3d{
+          vm::vec3d{crossCenter - width / 2.0, axisMin, floorZ},
+          vm::vec3d{crossCenter + width / 2.0, axisMax, floorZ + height}};
+
+  // Find the walls this connection has to pierce, before anything is cut. The corridor's
+  // own shell belongs in the gap between them: the reveals through each wall are lined by
+  // that wall's own material, and a shell running the whole way would sit inside the
+  // rooms it is joining and double up their floors and walls.
+  auto shellMin = axisMin;
+  auto shellMax = axisMax;
+  {
+    const auto probeZ = floorZ + height / 2.0;
+    const auto step = 8.0;
+    auto firstSolidEnd = std::optional<double>{};
+    auto lastSolidStart = std::optional<double>{};
+    auto inSolid = false;
+    auto runStart = 0.0;
+
+    for (auto at = axisMin; at <= axisMax + step / 2.0; at += step)
+    {
+      const auto point = alongX ? vm::vec3d{at, crossCenter, probeZ}
+                                : vm::vec3d{crossCenter, at, probeZ};
+      const auto solid = nav::isSolidAt(map, point);
+      if (solid && !inSolid)
+      {
+        inSolid = true;
+        runStart = at;
+      }
+      else if (!solid && inSolid)
+      {
+        inSolid = false;
+        if (!firstSolidEnd)
+        {
+          firstSolidEnd = at;
+        }
+        lastSolidStart = std::nullopt;
+      }
+      else if (solid && !lastSolidStart)
+      {
+        lastSolidStart = runStart;
+      }
+    }
+    if (inSolid)
+    {
+      lastSolidStart = runStart;
+    }
+
+    if (firstSolidEnd)
+    {
+      shellMin = std::max(shellMin, *firstSolidEnd - step);
+    }
+    if (lastSolidStart && *lastSolidStart > shellMin)
+    {
+      // The far wall starts at the first solid sample of its run, so the shell stops
+      // exactly there rather than reaching into it.
+      shellMax = std::min(shellMax, *lastSolidStart);
+    }
+    if (shellMax - shellMin < 2.0 * thickness)
+    {
+      // The two spaces are separated by a single wall, so there is no corridor between
+      // them - only the opening through it.
+      shellMin = shellMax;
+    }
+  }
+
+  auto carve = CarveResult{};
+  if (args.boolean("carve", true))
+  {
+    // Reach past both ends by the wall thickness so the cut goes all the way through the
+    // walls the corridor runs into rather than stopping inside them.
+    const auto reach = args.number("reach", thickness * 2.0 + 1.0);
+    const auto along = alongX ? vm::vec3d{reach, 0, 0} : vm::vec3d{0, reach, 0};
+    const auto cutBounds = vm::bbox3d{interior.min - along, interior.max + along};
+
+    const auto builder = makeBrushBuilder(map);
+    const auto cutter = requireValue(
+      builder.createCuboid(cutBounds, map.currentMaterialName()),
+      "could not build the brush that cuts the opening");
+    carve = carveOut(map, cutter, {});
+  }
+
+  auto sides = alongX ? std::vector<std::string>{"north", "south"}
+                      : std::vector<std::string>{"east", "west"};
+  if (args.boolean("cap_ends", false))
+  {
+    const auto ends = alongX ? std::vector<std::string>{"east", "west"}
+                             : std::vector<std::string>{"north", "south"};
+    sides.insert(sides.end(), ends.begin(), ends.end());
+  }
+
+  const auto expansion =
+    alongX ? vm::vec3d{0, thickness, thickness} : vm::vec3d{thickness, 0, thickness};
+  auto shellInterior = interior;
+  if (alongX)
+  {
+    shellInterior = vm::bbox3d{
+      vm::vec3d{shellMin, interior.min.y(), interior.min.z()},
+      vm::vec3d{shellMax, interior.max.y(), interior.max.z()}};
+  }
+  else
+  {
+    shellInterior = vm::bbox3d{
+      vm::vec3d{interior.min.x(), shellMin, interior.min.z()},
+      vm::vec3d{interior.max.x(), shellMax, interior.max.z()}};
+  }
+
+  if (shellMax - shellMin < 1.0)
+  {
+    // Nothing to build: the opening through the wall is the whole connection.
+    auto json = QJsonObject{
+      {"brush_count", 0},
+      {"carved_brushes", static_cast<int>(carve.brushesCarved)},
+      {"opening", toJson(interior)},
+      {"note",
+       "the two spaces share a wall, so the connection is the opening through it - no "
+       "corridor was needed"},
+    };
+    if (args.boolean("verify", true))
+    {
+      const auto& grid =
+        context.navCache().grid(nav::NavParams{}, nav::defaultNavRegion(map), nullptr);
+      const auto path = nav::findPath(
+        grid, vm::vec3d{from.x(), from.y(), floorZ}, vm::vec3d{to.x(), to.y(), floorZ});
+      json["connected"] = path.found;
+      if (!path.found)
+      {
+        json["problem"] = toQString(nav::describe(path.failure));
+      }
+    }
+    return json;
+  }
+
+  const auto outer =
+    vm::bbox3d{shellInterior.min - expansion, shellInterior.max + expansion};
+
+  auto json = buildShell(
+                context,
+                args,
+                outer,
+                sides,
+                args.boolean("floor", true),
+                args.boolean("ceiling", true),
+                thickness,
+                "the connection")
+                .toObject();
+
+  json["carved_brushes"] = static_cast<int>(carve.brushesCarved);
+  json["opening"] = toJson(interior);
+
+  // Say whether the connection actually works. A corridor that looks right and is not
+  // walkable is the failure this command exists to prevent, so it is checked rather than
+  // assumed.
+  if (args.boolean("verify", true))
+  {
+    const auto params = nav::NavParams{};
+    const auto& grid =
+      context.navCache().grid(params, nav::defaultNavRegion(map), nullptr);
+    const auto path = nav::findPath(
+      grid,
+      vm::vec3d{from.x(), from.y(), floorZ},
+      vm::vec3d{to.x(), to.y(), floorZ});
+
+    json["connected"] = path.found;
+    if (!path.found)
+    {
+      json["problem"] = toQString(nav::describe(path.failure));
+      if (path.closestApproach)
+      {
+        json["closest_approach"] = toJson(*path.closestApproach);
+      }
+    }
+  }
+
+  return json;
+}
+
 QJsonValue buildDoorway(McpContext& context, const McpArgs& args)
 {
   auto& map = context.requireMap();
@@ -599,34 +829,26 @@ QJsonValue buildDoorway(McpContext& context, const McpArgs& args)
   requireNonDegenerate(cutter, "the doorway");
 
   const auto materials = parseMaterials(map, args);
-  auto brush = requireValue(
+  const auto cutterBrush = requireValue(
     builder.createCuboid(cutter, materials.wall), "could not build the cutting brush");
 
-  auto transaction = mdl::Transaction{map, "Build Doorway"};
-
-  auto brushes = std::vector<mdl::Brush>{};
-  brushes.push_back(std::move(brush));
-  const auto cutterNodes = addBrushes(map, std::move(brushes), true);
-  if (cutterNodes.empty())
+  // Carve the geometry directly rather than going through the selection: a room that has
+  // been grouped - which is every room these commands build - is selected as one object
+  // rather than as its brushes, so a selection-based subtract would silently cut nothing.
+  const auto carved = carveOut(map, cutterBrush, {});
+  if (carved.brushesCarved == 0u)
   {
-    transaction.cancel();
-    throw McpError{"the cutting brush could not be added to the map"};
+    throwMcpError(
+      "nothing was carved - no brush overlaps {} .. {}, so the doorway would open into "
+      "solid rock or into thin air; check the wall's position with query.nodes first",
+      toString(cutter.min),
+      toString(cutter.max));
   }
-
-  // csgSubtract carves every brush the cutter touches, which is what you want for a
-  // doorway through a shared wall.
-  if (!mdl::csgSubtract(map))
-  {
-    transaction.cancel();
-    throw McpError{
-      "nothing was carved - the doorway does not overlap any brush at that position"};
-  }
-
-  transaction.commit();
 
   return QJsonObject{
     {"cut", toJson(cutter)},
-    {"selection", selectionToJson(context, map, Detail::Summary)},
+    {"carved_brushes", static_cast<int>(carved.brushesCarved)},
+    {"fragments", static_cast<int>(carved.fragmentsProduced)},
   };
 }
 
@@ -736,29 +958,41 @@ void registerBuildCommands(McpCommandRegistry& registry)
     {"build.room",
      "Build a hollow room out of clean axis-aligned brushes, with optional door and "
      "window openings cut into named walls",
-     "bounds, thickness?, interior?, walls?, floor?, ceiling?, openings?, materials?, "
-     "group?, snap?"},
+     "bounds | footprint, floor_z?, height?, thickness?, interior?, walls?, floor?, ceiling?, openings?, "
+     "materials?, group?, snap?, uv?, collide?, joint_tolerance?, collide_limit?, min_length?"},
     buildRoom);
 
   registry.add(
     {"build.hallway",
      "Build a corridor between two floor-centre points; the ends stay open so it "
      "connects to what it runs between",
-     "from, to, width?, height?, thickness?, cap_ends?, floor?, ceiling?, openings?, "
-     "materials?, group?"},
+     "from, to, width?, height?, thickness?, cap_ends?, walls?, floor?, ceiling?, openings?, "
+     "materials?, group?, uv?, collide?, joint_tolerance?, collide_limit?, min_length?"},
     buildHallway);
 
   registry.add(
     {"build.doorway",
      "Cut an opening through existing walls with a CSG subtract - carves every brush the "
      "opening touches",
-     "position | bounds, width?, height?, depth?, axis?, anchor?, snap?"},
+     "position | bounds, width?, height?, depth?, axis?, anchor?, materials?, snap?"},
     buildDoorway);
+
+  registry.add(
+    {"build.connect",
+     "Join two spaces with a corridor and cut the opening it needs through whatever "
+     "walls are in the way, then check that the result is actually walkable. Use this "
+     "instead of placing a hallway and cutting doorways separately - it is what stops a "
+     "corridor from overlapping a wall or stopping short of one",
+     "from, to, width?, height?, thickness?, carve?, reach?, verify?, cap_ends?, openings?, floor?, "
+     "ceiling?, materials?, group?, uv?, collide?, joint_tolerance?, collide_limit?, min_length?"},
+    buildConnect);
 
   registry.add(
     {"build.stairs",
      "Build a flight of stairs inside a box, as solid blocks or floating slabs",
-     "bounds, steps?, direction?, style?, materials?, group?, snap?"},
+     "bounds | from, to?, steps?, direction?, style?, materials?, group?, snap?, "
+     "width?, height?, thickness?, step_thickness?, center?, turns?, inner_radius?, "
+     "outer_radius?, clockwise?, uv?, collide?, joint_tolerance?, collide_limit?, min_length?"},
     buildStairs);
 }
 

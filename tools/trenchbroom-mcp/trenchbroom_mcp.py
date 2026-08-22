@@ -811,6 +811,226 @@ TOOLS: list[dict[str, Any]] = [
         },
     ),
     tool(
+        "build_connect",
+        "build.connect",
+        "Join two spaces with a corridor AND cut the opening it needs through whatever "
+        "walls are in the way, then check the result is walkable. Use this instead of "
+        "placing a hallway and cutting doorways separately - it is what stops a corridor "
+        "overlapping a wall or stopping short of one. 'from' and 'to' are floor-centre "
+        "points inside each space.",
+        {
+            "from": dict(VEC3, description="Floor-centre point in the first space."),
+            "to": dict(VEC3, description="Floor-centre point in the second space."),
+            "width": {"type": "number"},
+            "height": {"type": "number"},
+            "thickness": {"type": "number"},
+            "carve": {
+                "type": "boolean",
+                "description": "Cut the opening through the walls; on by default.",
+            },
+            "reach": {
+                "type": "number",
+                "description": "How far past each end the cut reaches.",
+            },
+            "verify": {
+                "type": "boolean",
+                "description": "Check the connection is walkable afterwards; on by "
+                "default.",
+            },
+            "cap_ends": {"type": "boolean"},
+            "floor": {"type": "boolean"},
+            "ceiling": {"type": "boolean"},
+            "materials": MATERIALS,
+            "group": {"type": "string"},
+        },
+        required=["from", "to"],
+    ),
+    tool(
+        "nav_path",
+        "nav.path",
+        "Find a walking route between two points, and say exactly why there is none when "
+        "there is not - including the closest the route got, which is where the missing "
+        "connection belongs. The cheapest way to check a room, door or catwalk is really "
+        "connected.",
+        {
+            "from": VEC3,
+            "to": VEC3,
+            "max_points": {
+                "type": "integer",
+                "description": "Cap on returned path corners; 24 by default.",
+            },
+            "cell_size": {
+                "type": "number",
+                "description": "Sampling resolution in units; 16 by default. Larger is "
+                "faster and coarser.",
+            },
+            "agent_height": {"type": "number", "description": "72 for a HL player."},
+            "agent_radius": {"type": "number", "description": "16 for a HL player."},
+            "step_height": {
+                "type": "number",
+                "description": "How far the agent steps up without jumping; 18.",
+            },
+            "max_drop": {
+                "type": "number",
+                "description": "How far the agent may fall and keep going; 384.",
+            },
+            "diagonal": {"type": "boolean"},
+            "region": dict(BOUNDS, description="Limit sampling to this box."),
+        },
+        required=["from", "to"],
+    ),
+    tool(
+        "nav_reachable",
+        "nav.reachable",
+        "Everything reachable on foot from one point, and - by name - which groups or "
+        "layers the player cannot get to. Run it from the info_player_start to find "
+        "rooms that were built but never connected.",
+        {
+            "from": VEC3,
+            "group_by": {
+                "type": "string",
+                "enum": ["group", "layer"],
+                "description": "What to report reachability per; groups by default.",
+            },
+            "cell_size": {
+                "type": "number",
+                "description": "Sampling resolution in units; 16 by default. Larger is "
+                "faster and coarser.",
+            },
+            "agent_height": {"type": "number", "description": "72 for a HL player."},
+            "agent_radius": {"type": "number", "description": "16 for a HL player."},
+            "step_height": {
+                "type": "number",
+                "description": "How far the agent steps up without jumping; 18.",
+            },
+            "max_drop": {
+                "type": "number",
+                "description": "How far the agent may fall and keep going; 384.",
+            },
+            "diagonal": {"type": "boolean"},
+            "region": dict(BOUNDS, description="Limit sampling to this box."),
+        },
+        required=["from"],
+    ),
+    tool(
+        "nav_build",
+        "nav.build",
+        "Sample the map into the cached walkable height field that nav_path and "
+        "nav_reachable run on, and report how much of the map an agent can stand in. The "
+        "field is cached and rebuilt automatically when the map changes; call this to pay "
+        "that cost up front or to inspect it.",
+        {
+            "force": {"type": "boolean", "description": "Rebuild even if still valid."},
+            "cell_size": {
+                "type": "number",
+                "description": "Sampling resolution in units; 16 by default. Larger is "
+                "faster and coarser.",
+            },
+            "agent_height": {"type": "number", "description": "72 for a HL player."},
+            "agent_radius": {"type": "number", "description": "16 for a HL player."},
+            "step_height": {
+                "type": "number",
+                "description": "How far the agent steps up without jumping; 18.",
+            },
+            "max_drop": {
+                "type": "number",
+                "description": "How far the agent may fall and keep going; 384.",
+            },
+            "diagonal": {"type": "boolean"},
+            "region": dict(BOUNDS, description="Limit sampling to this box."),
+        },
+    ),
+    tool(
+        "query_clearance",
+        "query.clearance",
+        "Ask what is already in a volume before building there. Returns what it would "
+        "hit, whether each hit is a joint (bearing, embedding - fine) or a "
+        "straight-through penetration (nonsense), and what is underneath. Use it to place "
+        "a prop, column or prefab without discovering afterwards that it runs through a "
+        "catwalk.",
+        {
+            "bounds": dict(BOUNDS, description="The volume to test."),
+            "position": dict(VEC3, description="Or a point, with 'size'."),
+            "size": dict(VEC3, description="Extent around 'position'; a player by default."),
+            "anchor": {"type": "string", "enum": ["base", "center"]},
+            "joint_tolerance": {
+                "type": "number",
+                "description": "How close to an end of the volume an overlap may reach "
+                "and still count as a joint rather than a penetration; 16 by default.",
+            },
+            "limit": {"type": "integer", "minimum": 1},
+        },
+    ),
+    tool(
+        "query_validate",
+        "query.validate",
+        "Sweep the map for the structural mistakes that are invisible one room at a "
+        "time: brushes sharing volume, and areas the player cannot reach. Pass 'from' "
+        "(usually the player start) to include the reachability check.",
+        {
+            "from": dict(VEC3, description="Where the player begins."),
+            "overlaps": {"type": "boolean"},
+            "limit": {"type": "integer", "minimum": 1},
+        },
+    ),
+    tool(
+        "design_critique",
+        "design.critique",
+        "Measure every room against human scale and proportion and say how each will "
+        "read to a player standing in it - which are boxes, which are corridors in "
+        "disguise, and how the ceiling height lands.",
+        {
+            "group_by": {"type": "string", "enum": ["group", "layer"]},
+            "name": {"type": "string"},
+            "layer": {"type": "string"},
+            "thickness": {
+                "type": "number",
+                "description": "Shell thickness, to get from outside size to interior.",
+            },
+            "cube_tolerance": {"type": "number"},
+        },
+    ),
+    tool(
+        "design_bays",
+        "design.bays",
+        "Lay a structural frame of columns and beams across a space on a regular module. "
+        "This is what gives a large industrial or civic interior its rhythm, and it gives "
+        "everything else in the room a grid to line up to.",
+        {
+            "bounds": BOUNDS,
+            "module": {
+                "type": "number",
+                "description": "Bay spacing; 256 by default.",
+            },
+            "column_size": {"type": "number"},
+            "beam_depth": {"type": "number"},
+            "columns": {"type": "boolean"},
+            "beams": {"type": "boolean"},
+            "ridge_axis": {"type": "string", "enum": ["x", "y", "both"]},
+            "inset": {"type": "number"},
+            "material": {"type": "string"},
+            "group": {"type": "string"},
+            "snap": {"type": "boolean"},
+        },
+        required=["bounds"],
+    ),
+    tool(
+        "query_sightlines",
+        "query.sightlines",
+        "How far the player can see from a point, sweeping the horizon, plus whether one "
+        "specific target is in view. Use it to find where a vista wants a focal point, "
+        "and to check a landmark is visible from where it needs to be.",
+        {
+            "from": VEC3,
+            "to": dict(VEC3, description="Test this one vista as well."),
+            "rays": {"type": "integer", "minimum": 4},
+            "max_distance": {"type": "number"},
+            "step": {"type": "number"},
+            "eye_height": {"type": "number"},
+        },
+        required=["from"],
+    ),
+    tool(
         "build_stairs",
         "build.stairs",
         "Build stairs filling a box: solid blocks, floating slabs, a spiral winding "
@@ -1158,6 +1378,21 @@ TOOLS: list[dict[str, Any]] = [
     ),
     # ---- texturing -------------------------------------------------------------------
     tool(
+        "map_game",
+        "map.game",
+        "Read or set the game directory and enabled mods, and reload assets. TrenchBroom "
+        "finds textures, palettes and entity definitions through these, so check here "
+        "first when map_status reports an assets_warning or materials come back as zero.",
+        {
+            "action": {
+                "type": "string",
+                "enum": ["info", "set_path", "set_mods", "add_mod", "remove_mod", "reload"],
+            },
+            "path": {"type": "string", "description": "The game directory."},
+            "mods": {"type": "array", "items": {"type": "string"}},
+        },
+    ),
+    tool(
         "map_texture_lock",
         "map.texture_lock",
         "Read or set alignment lock and UV lock. Turn alignment lock ON before moving, "
@@ -1345,6 +1580,42 @@ TOOLS: list[dict[str, Any]] = [
         {"filter": {"type": "string"}},
     ),
 ]
+
+# Everything that adds geometry takes the same placement-collision policy. Declaring it
+# once here keeps the tools consistent and means a new builder picks it up for free.
+COLLIDE_COMMANDS = {
+    "build.room", "build.hallway", "build.connect", "build.stairs", "build.wall",
+    "build.arch", "build.vault", "build.roof", "build.column", "build.catwalk",
+    "brush.create", "design.bays",
+}
+COLLIDE_PROPERTIES = {
+    "collide": {
+        "type": "string",
+        "enum": ["off", "warn", "skip", "trim", "refuse"],
+        "description": (
+            "What to do when a piece would pass through geometry that is already there. "
+            "'warn' (default) builds anyway and reports it. 'skip' leaves those pieces "
+            "out - right for repeated independent elements like columns and props, wrong "
+            "for a room shell where dropping a wall leaves a hole. 'trim' shortens them "
+            "so they stop at what they ran into, which is what turns a column speared "
+            "through a catwalk into a column that holds it up. 'refuse' fails the call "
+            "and changes nothing. 'off' skips the check."
+        ),
+    },
+    "joint_tolerance": {
+        "type": "number",
+        "description": (
+            "How close to an end of a new piece an overlap may reach and still count as a "
+            "joint - bearing or embedding - rather than a penetration. A wall thickness "
+            "is the natural value; 16 by default."
+        ),
+    },
+    "collide_limit": {"type": "integer", "minimum": 1},
+}
+
+for _t in TOOLS:
+    if _t.get("command") in COLLIDE_COMMANDS:
+        _t["inputSchema"]["properties"].update(COLLIDE_PROPERTIES)
 
 TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
 

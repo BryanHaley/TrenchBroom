@@ -181,7 +181,7 @@ void registerMetaCommands(McpCommandRegistry& registry)
   registry.add(
     {"mcp.describe",
      "List every command the running TrenchBroom exposes, with a parameter hint",
-     "filter?"},
+     "filter?, id?"},
     describe);
 
   registry.add(

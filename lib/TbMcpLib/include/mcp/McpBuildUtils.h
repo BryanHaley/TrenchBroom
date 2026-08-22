@@ -19,6 +19,8 @@
 
 #pragma once
 
+#include <QJsonObject>
+
 #include "mcp/McpShapes.h"
 #include "mdl/BrushBuilder.h"
 
@@ -38,6 +40,9 @@ class Node;
 
 namespace tb::mcp
 {
+class McpArgs;
+class McpContext;
+
 
 /** A door or window, in wall-local coordinates: h runs along the wall, z is up. */
 struct Opening
@@ -99,5 +104,108 @@ std::vector<mdl::BrushNode*> addBrushes(
   mdl::Map& map, std::vector<mdl::Brush> brushes, bool select);
 
 std::vector<mdl::Node*> toNodeVector(const std::vector<mdl::BrushNode*>& brushNodes);
+
+/** What a carve did, so the caller can report it and spot a cut that hit nothing. */
+struct CarveResult
+{
+  size_t brushesCarved = 0;
+  size_t fragmentsProduced = 0;
+  size_t brushesRemoved = 0;
+};
+
+/**
+ * Cuts the shape of `cutter` out of every brush in the map that it overlaps, whatever
+ * layer or group that brush belongs to.
+ *
+ * TrenchBroom's own CSG subtract works through the selection, and a closed group is
+ * selected as one object rather than as its brushes - so a doorway cut against a room
+ * that has been grouped silently carves nothing. Openings have to be cuttable after the
+ * fact for rooms to be joinable at all, so this works on the geometry directly.
+ *
+ * Nodes in `exclude` are left alone, which is how the cutting brush itself, and the
+ * corridor being connected, avoid carving themselves.
+ */
+CarveResult carveOut(
+  mdl::Map& map, const mdl::Brush& cutter, const std::vector<const mdl::Node*>& exclude);
+
+/**
+ * Applies a UV policy to the brushes a builder has just created and left selected.
+ *
+ * Generated geometry gets the game's default UV attributes, which align the material to
+ * the world. That is right for walls and floors, where it makes neighbouring brushes line
+ * up for free, and wrong for anything whose size has nothing to do with the material's -
+ * a 48 unit railing panel carrying a 128 pixel texture shows an arbitrary slice of it.
+ * "fit" scales the material onto each face instead, which is what trim, panels and
+ * railings want.
+ */
+void applyUvPolicy(mdl::Map& map, const std::string& policy);
+
+/**
+ * How a piece of new geometry meets something already in the map.
+ *
+ * Not every intersection is a mistake, and treating them alike is why a plain
+ * "does it overlap" test is useless: brushes are *supposed* to meet. What distinguishes a
+ * joint from a blunder is where along the new brush the overlap sits. A post embedded in
+ * the floor it stands on, or a beam bearing into the wall that carries it, overlaps at its
+ * end. A column that runs through the middle of a catwalk overlaps in its interior - it
+ * passes through something, which is the thing that reads as nonsense.
+ */
+enum class CollisionKind
+{
+  /** Shares a face but no volume. This is how brushes are meant to meet. */
+  Touching,
+  /** Overlaps at one end of the new brush: bearing, embedding, a corner joint. */
+  Joint,
+  /** Overlaps in the middle of the new brush: it passes through something. */
+  Penetration,
+};
+
+struct Collision
+{
+  /** Index of the offending brush in the candidate list. */
+  size_t candidate = 0;
+  mdl::BrushNode* existing = nullptr;
+  CollisionKind kind = CollisionKind::Touching;
+  vm::bbox3d overlap;
+};
+
+struct CollisionReport
+{
+  std::vector<Collision> collisions;
+  size_t penetrations = 0;
+  size_t joints = 0;
+
+  /** The candidate indices that pass through existing geometry. */
+  std::vector<size_t> penetratingCandidates() const;
+};
+
+/**
+ * Classifies every candidate brush against the geometry already in the map.
+ *
+ * `jointTolerance` is how close to an end of the new brush an overlap may reach and still
+ * count as a joint rather than a penetration; a wall thickness is the natural value.
+ */
+CollisionReport findCollisions(
+  mdl::Map& map, const std::vector<mdl::Brush>& candidates, double jointTolerance = 16.0);
+
+/**
+ * Applies the caller's `collide` policy to freshly built geometry, before it is added.
+ *
+ * - `off` builds regardless.
+ * - `warn` builds and reports what it ran into (the default: silent when clean, so it
+ *   costs nothing until there is something to say).
+ * - `skip` drops the pieces that pass through something. This is what you want for
+ *   repeated independent elements - columns, posts, props - and what you do not want for
+ *   a room shell, where dropping a wall leaves a hole.
+ * - `refuse` fails the command and changes nothing.
+ *
+ * Returns the JSON to merge into the response, and edits `brushes` in place for `skip`.
+ */
+QJsonObject applyCollisionPolicy(
+  McpContext& context,
+  mdl::Map& map,
+  std::vector<mdl::Brush>& brushes,
+  const McpArgs& args,
+  const std::string& what);
 
 } // namespace tb::mcp

@@ -46,6 +46,7 @@
 #include "vm/vec.h"
 
 #include <string>
+#include <algorithm>
 #include <vector>
 
 namespace tb::mcp
@@ -194,7 +195,33 @@ QJsonValue deleteNodes(McpContext& context, const McpArgs& args)
   if (const auto ids = args.idArray("ids"); !ids.empty())
   {
     const auto nodes = context.requireNodes(ids);
+
+    // Removing a node while it - or anything inside it - is still selected leaves the
+    // selection holding dangling pointers, and the UI walks the selection as soon as the
+    // transaction ends. Drop those nodes from the selection first, the way
+    // removeSelectedNodes does.
+    auto stale = std::vector<mdl::Node*>{};
+    for (auto* selected : map.selection().nodes)
+    {
+      if (
+        std::ranges::find(nodes, selected) != nodes.end()
+        || selected->isDescendantOf(nodes))
+      {
+        stale.push_back(selected);
+      }
+    }
+
+    auto transaction = mdl::Transaction{map, "Delete Objects"};
+    if (!stale.empty())
+    {
+      mdl::deselectNodes(map, stale);
+    }
     mdl::removeNodes(map, nodes);
+    if (!transaction.commit())
+    {
+      throwMcpError("the objects could not be deleted");
+    }
+
     return QJsonObject{{"removed", static_cast<int>(nodes.size())}};
   }
 

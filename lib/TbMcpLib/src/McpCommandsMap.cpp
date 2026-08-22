@@ -578,7 +578,7 @@ void registerMapCommands(McpCommandRegistry& registry)
   registry.add(
     {"map.layers",
      "List, create, rename, hide, isolate layers, or move the selection between them",
-     "action, name?, id?, layer?, value?"},
+     "action, name?, id?, layer?, value?, set_current?"},
     layers);
 
   registry.add(

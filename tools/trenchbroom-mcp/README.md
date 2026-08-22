@@ -16,16 +16,26 @@ The bridge is pure standard-library Python 3 — nothing to install.
 
 ## Running it
 
-Start TrenchBroom with the server enabled:
+**This build starts the server automatically**, on port 24380, loopback only. Just open
+TrenchBroom:
 
 ```bash
-TrenchBroom --mcp-port 24380 mymap.map
+TrenchBroom mymap.map
 ```
 
-`--mcp-port 0` picks a free port. Either way the port is written to
-`$TMPDIR/trenchbroom-mcp.port`, and the bridge reads it from there, so you normally do not
-have to configure a port anywhere. `TB_MCP_PORT` works too. Without one of those the
-server is never started and TrenchBroom opens no sockets.
+| | |
+| --- | --- |
+| `--no-mcp`, or `TB_MCP_PORT=off` | don't start it |
+| `--mcp-port N`, or `TB_MCP_PORT=N` | use a different port |
+| `--mcp-port 0` | let the system pick a free port |
+
+The live port is published to `$TMPDIR/trenchbroom-mcp.port` and the bridge reads it from
+there, so a client normally needs no configuration.
+
+That file is shared, and the first editor to start owns it: a second instance on another
+port will not redirect clients away from the first, and says so in the log. A file left
+behind by an instance that was killed is taken over by the next one to start, so it cannot
+strand a client either.
 
 Check the connection:
 
@@ -102,6 +112,58 @@ and stops exactly where you tell it, so it butts against the rooms instead of ov
 them. `build_stairs` and `build_doorway` round out the set. Everything else is available
 too: `brush_create`, `csg`, `transform`, `edit_extrude`, `face_attributes`, and so on.
 
+**Join spaces with `build_connect`, not by hand.** Placing a hallway next to a wall and
+cutting a doorway separately is two chances to be wrong, and both go wrong in ways that
+look opposite but share a cause: a corridor that stops short of the wall and connects
+nothing, and a corridor pushed through a wall so the two overlap. `build_connect` cuts the
+opening from the corridor's own volume, sizes the corridor to the gap between the walls it
+is piercing, and then *checks the result is walkable* before returning. `build_doorway`
+carves the geometry directly rather than through the selection, so it works on rooms that
+have been grouped - which TrenchBroom's own CSG subtract does not.
+
+**Verify instead of assuming.** The map has a cached walkable height field behind it, built
+the way Recast builds one: the map is sampled on a grid and each column keeps every surface
+an agent could stand on, so a catwalk over a floor and a tunnel under a room are both
+represented properly.
+
+| Tool | Answers |
+| --- | --- |
+| `nav_path` | Is there a walking route from A to B? If not, *why* - and where the route got closest, which is where the missing connection belongs. |
+| `nav_reachable` | What can the player reach from here, and which named groups can they not get to at all? |
+| `nav_build` | How much of the map is standable; force a rebuild. |
+| `query_validate` | Brushes sharing volume, and unreachable areas, in one sweep. |
+| `query_sightlines` | How far you can see from a point, and whether a specific landmark is visible. |
+| `design_critique` | How each room measures against human scale and proportion - which are boxes, which are corridors in disguise. |
+
+The field is rebuilt automatically when the map changes and cached otherwise, so calling
+`nav_path` repeatedly during a build costs almost nothing after the first call. Defaults
+describe a Half-Life player - 72 tall, 32 wide, 18-unit step - and every dimension is
+overridable to test a different body.
+
+Two things worth knowing about how it reads a map: clearance is measured from a stride
+above the floor, so a kerb is a step rather than a wall; and the outside top surface of a
+sealed building is genuinely standable, so it appears in `standable_spans` and shows as
+unreachable, which is correct but inflates the total.
+
+**Check placement, not just the result.** Brushes are supposed to meet, so a plain overlap
+test is useless - what matters is *where* along a new piece the overlap sits. An overlap at
+its end is a joint (a post embedded in its floor, a beam bearing into a wall); an overlap in
+its middle is a penetration, and that is the one that reads as nonsense. Every builder takes
+`collide`: `warn` (default, reports and builds), `skip` (leave those pieces out), `trim`
+(shorten them so they stop at what they hit - which turns a column speared through a catwalk
+into a column that holds it up), or `refuse`. `query_clearance` asks the same question about
+a volume before anything is built.
+
+The point is not that one brush was wrong; it is that a *rule* was applied blind.
+`design_bays` marches columns across a space on a module and cannot see the catwalks that
+are already there - so it checks.
+
+**Railings and supports respond to the map.** `build_catwalk` with `railings: "auto"`
+probes what is beside each deck edge and rails only genuine fall edges - a run against a
+wall, or one that continues onto a floor at the same level, gets none, because a railing
+there fences off the connection the walkway was built to make. `supports: true` drops posts
+wherever there is something below to land on.
+
 **Batch anything multi-step.** `tb_batch` runs a list of commands as a single undo step
 without a round trip between them. If a step fails the whole batch rolls back and the map
 is left exactly as it was, so a half-built room never survives an error.
@@ -113,6 +175,10 @@ silently written into the map.
 
 Run `tb_describe` against a live instance for the full list, including the dotted command
 names that `tb_batch` takes.
+
+**How to decide what to build** - human scale, proportion, ordering systems, route and
+enfilade, served/servant planning, structural bays and layered lighting - is in the
+`level-design` skill, along with which command implements and checks each idea.
 
 ## Textures
 

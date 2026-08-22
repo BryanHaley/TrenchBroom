@@ -239,6 +239,8 @@ void parseCommandLine(QCommandLineParser& parser)
     "mcp-port",
     "Listen for MCP editor commands on this loopback port (0 picks a free one).",
     "port"});
+  parser.addOption(
+    QCommandLineOption{"no-mcp", "Do not start the MCP editor command server."});
   parser.process(*qApp);
 
   if (parser.isSet("enableDraftReleaseUpdates"))
@@ -251,22 +253,26 @@ void parseCommandLine(QCommandLineParser& parser)
 }
 
 /**
- * The MCP command server is opt-in: it is only started when --mcp-port or TB_MCP_PORT
- * asks for it, so a normal TrenchBroom session opens no sockets. Passing an empty value
- * to either selects the default port.
+ * This build starts the MCP command server automatically, on the loopback interface only,
+ * so that an agent can drive the editor without the user having to remember a flag.
+ *
+ * It is turned off by --no-mcp, or by setting TB_MCP_PORT to off, none or disabled. The
+ * port is chosen by --mcp-port or TB_MCP_PORT; 0 asks the system for a free one, which is
+ * then published in the port file for clients to find.
  */
 void startMcpServer(AppController& appController, const QCommandLineParser& parser)
 {
-  auto portText = QString{};
-  if (parser.isSet("mcp-port"))
+  if (parser.isSet("no-mcp"))
   {
-    portText = parser.value("mcp-port");
+    return;
   }
-  else if (qEnvironmentVariableIsSet("TB_MCP_PORT"))
-  {
-    portText = qEnvironmentVariable("TB_MCP_PORT");
-  }
-  else
+
+  const auto portText = (parser.isSet("mcp-port") ? parser.value("mcp-port")
+                                                  : qEnvironmentVariable("TB_MCP_PORT"))
+                          .trimmed();
+
+  static const auto disableWords = QStringList{"off", "none", "disabled", "no", "false"};
+  if (disableWords.contains(portText, Qt::CaseInsensitive))
   {
     return;
   }
@@ -278,16 +284,29 @@ void startMcpServer(AppController& appController, const QCommandLineParser& pars
     const auto parsed = portText.toUInt(&ok);
     if (!ok || parsed > 65535u)
     {
-      qWarning().noquote() << "Ignoring invalid MCP port" << portText;
-      return;
+      qWarning().noquote() << "Ignoring invalid MCP port" << portText
+                           << "- starting on the default port instead";
     }
-    port = static_cast<quint16>(parsed);
+    else
+    {
+      port = static_cast<quint16>(parsed);
+    }
   }
 
   // Parented to the application so the server lives as long as the process and cleans up
   // its port file on exit.
   auto* server = new mcp::McpServer{appController, qApp};
-  server->listen(port);
+  if (!server->listen(port))
+  {
+    // Almost always a second TrenchBroom already holding the port. Leaving the first
+    // instance in charge is the right outcome; say so rather than failing silently.
+    qWarning().noquote()
+      << "The MCP server is not running. Another TrenchBroom is probably already using "
+         "port"
+      << port
+      << "- that instance keeps it. Use --mcp-port to pick another, or --no-mcp "
+         "to start without one.";
+  }
 }
 
 
