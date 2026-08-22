@@ -75,5 +75,6 @@ void registerViewCommands(McpCommandRegistry& registry);
 void registerBuildCommands(McpCommandRegistry& registry);
 void registerPrefabCommands(McpCommandRegistry& registry);
 void registerArchitectureCommands(McpCommandRegistry& registry);
+void registerTexturingCommands(McpCommandRegistry& registry);
 
 } // namespace tb::mcp

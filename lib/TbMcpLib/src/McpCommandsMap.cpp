@@ -20,6 +20,8 @@
 #include <QJsonArray>
 #include <QJsonObject>
 
+#include "base/PreferenceManager.h"
+#include "gl/MaterialManager.h"
 #include "mcp/McpArgs.h"
 #include "mcp/McpCommands.h"
 #include "mcp/McpContext.h"
@@ -27,6 +29,7 @@
 #include "mcp/McpJson.h"
 #include "mcp/McpSerialize.h"
 #include "mdl/EditorContext.h"
+#include "mdl/EntityDefinitionManager.h"
 #include "mdl/GameConfig.h"
 #include "mdl/GameInfo.h"
 #include "mdl/Grid.h"
@@ -146,6 +149,10 @@ QJsonValue status(McpContext& context, const McpArgs& args)
     {"map_format", toQString(mdl::formatName(map.worldNode().mapFormat()))},
     {"world_bounds", toJson(map.worldBounds())},
     {"current_material", toQString(map.currentMaterialName())},
+    {"game_path", toQString(pref(map.gameInfo().gamePathPreference).string())},
+    {"material_count", static_cast<int>(map.materialManager().materials().size())},
+    {"entity_definition_count",
+     static_cast<int>(map.entityDefinitionManager().definitions().size())},
     {"grid",
      QJsonObject{
        {"size", map.grid().size()},
@@ -177,6 +184,17 @@ QJsonValue status(McpContext& context, const McpArgs& args)
   if (auto* currentLayer = map.editorContext().currentLayer())
   {
     json["current_layer"] = toQString(currentLayer->name());
+  }
+
+  // Assets not loading is the single most common reason a session goes wrong, so it is
+  // reported up front rather than waiting to be noticed.
+  if (
+    map.materialManager().materials().empty()
+    || map.entityDefinitionManager().definitions().empty())
+  {
+    json["assets_warning"] =
+      "no materials and/or entity definitions are loaded - call map.game to check the "
+      "game path and enabled mods";
   }
 
   if (softBounds.bounds)

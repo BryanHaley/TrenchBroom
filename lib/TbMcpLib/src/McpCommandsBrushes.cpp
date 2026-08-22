@@ -33,6 +33,8 @@
 #include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
 #include "mdl/CircleShape.h"
+#include "mdl/GameConfig.h"
+#include "mdl/GameInfo.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Brushes.h"
 #include "mdl/Map_Geometry.h"
@@ -340,17 +342,35 @@ QJsonValue faceAttributes(McpContext& context, const McpArgs& args)
                                          : mdl::ValueOp{mdl::SetValue{scale->y()}};
   }
 
-  if (const auto flags = args.optionalInt("surface_flags"))
+  const auto& faceAttribs = map.gameInfo().gameConfig.faceAttribsConfig;
+  const auto asBits = args.boolean("flags_as_bits", false);
+
+  // Flags can be given as raw numbers or, more readably, as the names this game's config
+  // defines for them.
+  auto surfaceFlagValue = args.optionalInt("surface_flags");
+  if (const auto names = args.stringArray("surface_flag_names"); !names.empty())
   {
-    update.surfaceFlags = args.boolean("flags_as_bits", false)
-                            ? mdl::FlagOp{mdl::SetFlagBits{*flags}}
-                            : mdl::FlagOp{mdl::SetFlags{*flags}};
+    surfaceFlagValue =
+      surfaceFlagValue.value_or(0)
+      | resolveFlagNames(faceAttribs.surfaceFlags, names, "surface_flag_names");
   }
-  if (const auto contents = args.optionalInt("surface_contents"))
+  auto contentFlagValue = args.optionalInt("surface_contents");
+  if (const auto names = args.stringArray("content_flag_names"); !names.empty())
   {
-    update.surfaceContents = args.boolean("flags_as_bits", false)
-                               ? mdl::FlagOp{mdl::SetFlagBits{*contents}}
-                               : mdl::FlagOp{mdl::SetFlags{*contents}};
+    contentFlagValue =
+      contentFlagValue.value_or(0)
+      | resolveFlagNames(faceAttribs.contentFlags, names, "content_flag_names");
+  }
+
+  if (surfaceFlagValue)
+  {
+    update.surfaceFlags = asBits ? mdl::FlagOp{mdl::SetFlagBits{*surfaceFlagValue}}
+                                 : mdl::FlagOp{mdl::SetFlags{*surfaceFlagValue}};
+  }
+  if (contentFlagValue)
+  {
+    update.surfaceContents = asBits ? mdl::FlagOp{mdl::SetFlagBits{*contentFlagValue}}
+                                    : mdl::FlagOp{mdl::SetFlags{*contentFlagValue}};
   }
 
   if (const auto axisOp = args.optionalString("axis"))
@@ -455,8 +475,8 @@ void registerBrushCommands(McpCommandRegistry& registry)
   registry.add(
     {"face.attributes",
      "Change material, UV offset/scale/rotation and surface flags on the selected faces",
-     "material?, offset?, scale?, rotation?, surface_flags?, surface_contents?, "
-     "surface_value?, axis?, mode?"},
+     "material?, offset?, scale?, rotation?, surface_flags?, surface_flag_names?, "
+     "surface_contents?, content_flag_names?, surface_value?, axis?, mode?"},
     faceAttributes);
 
   registry.add(

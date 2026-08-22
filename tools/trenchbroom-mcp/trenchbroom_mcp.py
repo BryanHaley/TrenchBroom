@@ -23,6 +23,7 @@ import base64
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -178,10 +179,13 @@ NODE_FILTER = {
 }
 
 
-def tool(name: str, command: str, description: str, properties: dict, required=None):
+def tool(name: str, command: str, description: str, properties: dict, required=None,
+         local: str | None = None):
+    """Declares a tool. `local` names a host-side handler instead of a TrenchBroom command."""
     return {
         "name": name,
         "command": command,
+        "local": local,
         "description": description,
         "inputSchema": {
             "type": "object",
@@ -190,6 +194,23 @@ def tool(name: str, command: str, description: str, properties: dict, required=N
             "additionalProperties": False,
         },
     }
+
+
+CATALOG_SCRIPT = str(Path(__file__).resolve().parent / "texture_catalog.py")
+
+
+def run_catalog(args: list[str], stdin_text: str | None = None) -> Any:
+    """Runs the texture catalogue tool and returns its JSON output."""
+    result = subprocess.run(
+        [sys.executable, CATALOG_SCRIPT, *args],
+        capture_output=True, text=True, input=stdin_text,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "texture_catalog.py failed")
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"texture_catalog.py returned unreadable output: {e}") from e
 
 
 TOOLS: list[dict[str, Any]] = [
@@ -1135,6 +1156,151 @@ TOOLS: list[dict[str, Any]] = [
         },
         ["id"],
     ),
+    # ---- texturing -------------------------------------------------------------------
+    tool(
+        "map_texture_lock",
+        "map.texture_lock",
+        "Read or set alignment lock and UV lock. Turn alignment lock ON before moving, "
+        "rotating or scaling geometry you have already textured, or the textures slide "
+        "across the faces.",
+        {
+            "alignment": {
+                "type": "boolean",
+                "description": "Keep textures put when brushes move, rotate or scale.",
+            },
+            "uv": {"type": "boolean", "description": "Keep UVs put when vertices are dragged."},
+        },
+    ),
+    tool(
+        "map_wads",
+        "map.wads",
+        "List, add, remove or replace the WADs this map loads, enable or disable material "
+        "collections, or reload them from disk. Without the right WADs every face is "
+        "untextured, so check this first if materials are missing.",
+        {
+            "action": {
+                "type": "string",
+                "enum": ["list", "add", "remove", "set", "enable", "disable", "reload"],
+            },
+            "paths": {"type": "array", "items": {"type": "string"}},
+        },
+    ),
+    tool(
+        "query_surface_flags",
+        "query.surface_flags",
+        "The surface and content flags this game defines, with names and bit values. Use "
+        "the names with face_attributes rather than guessing numbers.",
+        {},
+    ),
+    tool(
+        "face_uv_transfer",
+        "face.uv_transfer",
+        "Copy UV alignment from one face onto the selected faces so a texture runs "
+        "continuously around a corner, shear them, turn their UV axes, or reset them.",
+        {
+            "action": {"type": "string", "enum": ["copy", "shear", "rotate", "reset"]},
+            "from": {
+                "type": "object",
+                "description": "The face to copy alignment from.",
+                "properties": {
+                    "brush_id": {"type": "integer"},
+                    "face_index": {"type": "integer"},
+                },
+                "required": ["brush_id", "face_index"],
+            },
+            "factors": VEC2,
+            "angle": {"type": "number"},
+            "wrap": {
+                "type": "string",
+                "enum": ["projection", "rotation"],
+                "description": "'rotation' wraps around a corner; 'projection' projects flat.",
+            },
+            "paraxial": {"type": "boolean", "description": "Reset to paraxial axes."},
+        },
+        ["action"],
+    ),
+    # ---- texture catalogue -----------------------------------------------------------
+    tool(
+        "texture_search",
+        "",
+        "Search the texture catalogue by what textures LOOK like rather than by name - "
+        "material, colour, where they belong, and which axes they tile on. Prefer this "
+        "over query_materials when choosing a texture, because names like 'crete01' say "
+        "nothing about whether a texture tiles vertically.",
+        {
+            "query": {"type": "string", "description": "Free text, e.g. 'rusty metal floor'."},
+            "surface": {
+                "type": "string",
+                "description": "Exact material: concrete, brick, metal, wood, tile, rock, "
+                "glass, dirt, sand, foliage, fabric, liquid, decal.",
+            },
+            "collection": {"type": "string", "description": "Restrict to one collection."},
+            "tag": {"type": "array", "items": {"type": "string"}},
+            "limit": {"type": "integer"},
+            "include_variants": {
+                "type": "boolean",
+                "description": "Also return animation frames and random-tile variants, "
+                "which share one description. Off by default.",
+            },
+        },
+        local="texture_search",
+    ),
+    tool(
+        "texture_describe",
+        "",
+        "Full catalogue entry for named textures: appearance, where it belongs, how to "
+        "align it, and which axes it tiles on. Accepts 'collection/name' or a bare name.",
+        {"names": {"type": "array", "items": {"type": "string"}}},
+        ["names"],
+        local="texture_describe",
+    ),
+    tool(
+        "texture_catalog_status",
+        "",
+        "Cheap check of whether the texture catalogue is up to date. Opens no images; "
+        "safe to call before any texture search.",
+        {},
+        local="texture_catalog_status",
+    ),
+    tool(
+        "texture_catalog_scan",
+        "",
+        "Find textures with no catalogue entry yet and write a temporary thumbnail for "
+        "each, returned in batches ready to be described. Follow with texture_catalog_write.",
+        {
+            "limit": {"type": "integer", "description": "Textures this scan, 0 for all."},
+            "batch": {"type": "integer", "description": "Textures per batch, default 12."},
+            "thumb": {"type": "integer", "description": "Thumbnail pixels, default 192."},
+        },
+        local="texture_catalog_scan",
+    ),
+    tool(
+        "texture_catalog_write",
+        "",
+        "Merge described entries into the catalogue and delete the thumbnails. Pass the "
+        "thumbnail_dir from the scan so nothing is left on disk.",
+        {
+            "entries": {
+                "type": "array",
+                "description": "One object per texture, matching the scan's schema.",
+                "items": {"type": "object"},
+            },
+            "thumbnail_dir": {"type": "string"},
+            "model": {"type": "string", "description": "Recorded as provenance."},
+        },
+        ["entries"],
+        local="texture_catalog_write",
+    ),
+    tool(
+        "texture_sources",
+        "",
+        "List, add or remove the texture directories the catalogue scans.",
+        {
+            "add": {"type": "array", "items": {"type": "string"}},
+            "remove": {"type": "array", "items": {"type": "string"}},
+        },
+        local="texture_sources",
+    ),
     # ---- meta ------------------------------------------------------------------------
     tool(
         "tb_batch",
@@ -1306,6 +1472,89 @@ def dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+def catalog_status_brief() -> dict[str, Any]:
+    """The cheap staleness check, folded into anything that searches for textures."""
+    try:
+        status = run_catalog(["status"])
+    except Exception as e:  # noqa: BLE001 - never block a texture search on the catalogue
+        return {"available": False, "error": str(e)}
+
+    brief = {
+        "available": True,
+        "described": status["described"],
+        "pending": status["pending"],
+        "up_to_date": status["up_to_date"],
+    }
+    if status["pending"]:
+        brief["hint"] = (
+            f"{status['pending']} textures have no catalogue entry yet; run "
+            "texture_catalog_scan to describe them, or search anyway on what is described"
+        )
+    if not status["sources"]:
+        brief["hint"] = (
+            "no texture directories are registered; add one with texture_sources"
+        )
+    return brief
+
+
+def handle_local(handler: str, arguments: dict[str, Any]) -> Any:
+    """Tools served on this side rather than by TrenchBroom."""
+    if handler == "texture_catalog_status":
+        return run_catalog(["status"])
+
+    if handler == "texture_sources":
+        args = ["sources"]
+        for path in arguments.get("add", []) or []:
+            args += ["--add", path]
+        for path in arguments.get("remove", []) or []:
+            args += ["--remove", path]
+        return run_catalog(args)
+
+    if handler == "texture_catalog_scan":
+        args = ["scan"]
+        for key, flag in (("limit", "--limit"), ("batch", "--batch"), ("thumb", "--thumb")):
+            if arguments.get(key) is not None:
+                args += [flag, str(arguments[key])]
+        result = run_catalog(args)
+        result["how_to_describe"] = (
+            "For each batch, look at every thumbnail image and emit one JSON object per "
+            "texture matching 'schema'. Judge tiling from the image: a band along one edge "
+            "means it does not tile on that axis. Then call texture_catalog_write with the "
+            "entries and this thumbnail_dir."
+        )
+        return result
+
+    if handler == "texture_catalog_write":
+        entries = arguments.get("entries") or []
+        args = ["write", "-"]
+        if arguments.get("thumbnail_dir"):
+            args += ["--cleanup", arguments["thumbnail_dir"]]
+        if arguments.get("model"):
+            args += ["--model", arguments["model"]]
+        return run_catalog(args, stdin_text=json.dumps(entries))
+
+    if handler == "texture_search":
+        args = ["search", arguments.get("query", "")]
+        for tag in arguments.get("tag", []) or []:
+            args += ["--tag", tag]
+        if arguments.get("surface"):
+            args += ["--surface", arguments["surface"]]
+        if arguments.get("collection"):
+            args += ["--collection", arguments["collection"]]
+        if arguments.get("limit") is not None:
+            args += ["--limit", str(arguments["limit"])]
+        if arguments.get("include_variants"):
+            args.append("--include-variants")
+        result = run_catalog(args)
+        result["catalog"] = catalog_status_brief()
+        return result
+
+    if handler == "texture_describe":
+        return run_catalog(["describe", *(arguments.get("names") or [])])
+
+    raise RuntimeError(f"no handler for {handler}")
+
+
 def call_tool(client: TrenchBroomClient, name: str, arguments: dict[str, Any]) -> dict:
     spec = TOOLS_BY_NAME.get(name)
     if spec is None:
@@ -1320,12 +1569,41 @@ def call_tool(client: TrenchBroomClient, name: str, arguments: dict[str, Any]) -
     if name == "view_screenshot":
         arguments.setdefault("max_width", 1024)
 
+    if spec.get("local"):
+        try:
+            return {"content": [text_content(dump(handle_local(spec["local"], arguments)))]}
+        except Exception as e:  # noqa: BLE001 - surfaced to the model, never fatal
+            return {"content": [text_content(f"{type(e).__name__}: {e}")], "isError": True}
+
     try:
         result = client.call(spec["command"], arguments)
     except TrenchBroomError as e:
         return {"content": [text_content(f"TrenchBroom: {e}")], "isError": True}
     except Exception as e:  # noqa: BLE001 - surfaced to the model, never fatal
         return {"content": [text_content(f"{type(e).__name__}: {e}")], "isError": True}
+
+    # Looking through the material list is the moment a stale catalogue matters, so the
+    # cheap check rides along with it rather than needing a separate call.
+    if name == "query_materials" and isinstance(result, dict):
+        result["catalog"] = catalog_status_brief()
+        described = {}
+        try:
+            names = [m.get("name", "") for m in result.get("materials", [])]
+            if names:
+                for entry in run_catalog(["describe", *names]).get("textures", []):
+                    described[entry["name"].lower()] = entry
+                    described[entry["name"].rsplit("/", 1)[-1].lower()] = entry
+        except Exception:  # noqa: BLE001 - annotation is a bonus, not a requirement
+            pass
+        for material in result.get("materials", []):
+            entry = described.get(material.get("name", "").lower())
+            if entry:
+                material["described"] = {
+                    "surface": entry.get("surface"),
+                    "appearance": entry.get("appearance"),
+                    "tiles": entry.get("tiles"),
+                    "use": entry.get("use"),
+                }
 
     if name == "view_screenshot" and isinstance(result, dict) and result.get("path"):
         try:

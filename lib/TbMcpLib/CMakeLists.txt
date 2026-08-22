@@ -17,6 +17,7 @@ target_sources(TbMcpLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpCommandsPrefabs.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpCommandsQuery.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpCommandsSelection.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/McpCommandsTexturing.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpCommandsView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpContext.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpError.cpp

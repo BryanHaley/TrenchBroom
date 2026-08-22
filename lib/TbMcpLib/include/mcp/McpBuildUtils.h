@@ -29,6 +29,7 @@
 
 namespace tb::mdl
 {
+struct FlagsConfig;
 class Brush;
 class BrushNode;
 class Map;
@@ -61,6 +62,15 @@ std::vector<WallPiece> splitWall(
   double zMin,
   double zMax,
   const std::vector<Opening>& openings);
+
+/**
+ * Resolves a list of flag names from the game config into a bit mask, so callers can say
+ * "sky" and "light" rather than looking up the numbers a particular game happens to use.
+ */
+int resolveFlagNames(
+  const mdl::FlagsConfig& config,
+  const std::vector<std::string>& names,
+  const std::string& parameterName);
 
 /**
  * Turns generated point sets into brushes. Each point set becomes one brush via its

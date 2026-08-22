@@ -110,6 +110,7 @@ McpCommandRegistry createCommandRegistry()
   registerBuildCommands(registry);
   registerPrefabCommands(registry);
   registerArchitectureCommands(registry);
+  registerTexturingCommands(registry);
   return registry;
 }
 

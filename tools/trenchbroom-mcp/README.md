@@ -114,6 +114,62 @@ silently written into the map.
 Run `tb_describe` against a live instance for the full list, including the dotted command
 names that `tb_batch` takes.
 
+## Textures
+
+**Assets come from the game path and the enabled mods.** `map_game` reads and sets both,
+lists the mods a game directory offers, and reloads. If `map_status` reports an
+`assets_warning`, or materials and entity definitions come back as zero, start there —
+without a game path and a mod TrenchBroom cannot find the palette, the WADs or the FGD,
+and every face renders untextured.
+
+`map_wads` manages the WAD list on worldspawn and enables or disables material
+collections. `map_texture_lock` controls alignment lock and UV lock — **turn alignment
+lock on before moving, rotating or scaling anything already textured**, or the textures
+slide across the faces.
+
+`face_attributes` sets material, UV offset, scale, rotation and surface flags, with
+`mode` of `set`, `add` or `multiply` so you can nudge or halve without reading current
+values first. Flags can be given as names (`surface_flag_names`) rather than raw bits;
+`query_surface_flags` lists what the game defines. `face_uv` fits, aligns and justifies;
+`face_uv_transfer` copies alignment from one face onto others so a texture runs
+continuously around a corner, and can shear, turn the UV axes, or reset to defaults.
+
+### The texture catalogue
+
+A texture name says almost nothing. `crete01` could be a wall or a floor, and nothing in
+the name reveals a skirting band that stops it tiling vertically. The catalogue is a JSON
+dictionary keyed by texture name, written by a small vision model looking at a thumbnail:
+
+```json
+"country/hayside": {
+  "surface": "foliage",
+  "appearance": "Cut hay bale side, straw-yellow with horizontal banding.",
+  "tiles": {"x": true, "y": false, "notes": "The bale's cut top edge does not meet its base."},
+  "alignment": "Horizontal bands run across; sits with the cut edge up.",
+  "use": ["barn interior", "farm prop"]
+}
+```
+
+`texture_search` searches that by what things look like — "rusty metal floor", or filtered
+by `surface` — rather than by file name. `texture_describe` gives full entries.
+`query_materials` annotates each loaded material with its entry, and both report catalogue
+staleness, so a stale catalogue announces itself at the moment you go looking for a
+texture.
+
+Building it: `texture_sources` registers a directory, `texture_catalog_status` is a cheap
+check that opens no images, `texture_catalog_scan` writes temporary thumbnails in batches,
+and `texture_catalog_write` merges the descriptions and deletes the thumbnails. The
+`texture-catalog` skill drives the loop. It is incremental — describe thirty now and thirty
+later; nothing is ever described twice.
+
+Half-Life animation frames (`+0FLICKERMON`…`+9FLICKERMON`) and random-tile variants
+(`-0SILO2_WALL1`…) are one family: the family is looked at once and its variants inherit
+the description with a `variant_of` marker. Searches return the family, noting how many
+frames share it. Invented names are rejected at merge time against the real file list.
+
+PNG only for now; see the TODO in `texture_catalog.py` for WAD and other formats.
+ImageMagick must be on PATH.
+
 ## Prefabs
 
 `prefab_list`, `prefab_describe` and `prefab_place` work from prefab collections on disk.

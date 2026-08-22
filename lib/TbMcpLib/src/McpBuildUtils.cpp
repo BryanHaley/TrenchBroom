@@ -113,6 +113,28 @@ namespace
 constexpr auto MaxBrushesPerCall = 600u;
 } // namespace
 
+int resolveFlagNames(
+  const mdl::FlagsConfig& config,
+  const std::vector<std::string>& names,
+  const std::string& parameterName)
+{
+  auto mask = 0;
+  for (const auto& name : names)
+  {
+    const auto value = config.flagValue(name);
+    if (value == 0)
+    {
+      throwMcpError(
+        "{}: this game defines no flag called \"{}\" - call query.surface_flags to see "
+        "the ones it does define",
+        parameterName,
+        name);
+    }
+    mask |= value;
+  }
+  return mask;
+}
+
 std::vector<mdl::Brush> buildBrushes(
   const mdl::BrushBuilder& builder,
   const shapes::BrushSet& brushSets,
