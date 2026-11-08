@@ -33,11 +33,13 @@
 #include "mdl/EntityProperties.h"
 #include "mdl/Grid.h"
 #include "mdl/Map.h"
+#include "mdl/Map_Brushes.h"
 #include "mdl/Map_Entities.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/PropertyDefinition.h"
 #include "mdl/PushSelection.h"
 #include "mdl/Selection.h"
+#include "mdl/UpdateBrushFaceAttributes.h"
 #include "mdl/Transaction.h"
 
 #include "kd/string_compare.h"
@@ -186,6 +188,29 @@ QJsonValue fgdDescribe(McpContext& context, const McpArgs& args)
   return QJsonObject{{"definitions", result}};
 }
 
+/**
+ * The tool material a brush entity's faces should carry, or empty when it renders
+ * normally.
+ *
+ * Trigger volumes, clip and ladder brushes are invisible at runtime, and giving them a
+ * real material is a mistake with two costs: the compiler builds and lights faces nobody
+ * will ever see, and the editor fills up with large solid-looking boxes that hide the
+ * geometry behind them. Every mapper knows to reach for SKIP here; nothing was reminding
+ * this one, so it is now the default.
+ */
+std::string toolMaterialFor(const std::string& classname)
+{
+  if (classname.starts_with("trigger_"))
+  {
+    return "SKIP";
+  }
+  if (classname == "func_ladder" || classname == "func_monsterclip")
+  {
+    return "CLIP";
+  }
+  return {};
+}
+
 QJsonValue entityCreate(McpContext& context, const McpArgs& args)
 {
   auto& map = context.requireMap();
@@ -234,6 +259,15 @@ QJsonValue entityCreate(McpContext& context, const McpArgs& args)
       classname);
   }
 
+  // Retexture before the brushes become the entity, while they are still the selection.
+  const auto toolMaterial = args.string("tool_material", toolMaterialFor(classname));
+  if (!toolMaterial.empty())
+  {
+    auto request = mdl::UpdateBrushFaceAttributes{};
+    request.materialName = toolMaterial;
+    mdl::setBrushFaceAttributes(map, request);
+  }
+
   auto* entityNode = mdl::createBrushEntity(map, definition);
   if (!entityNode)
   {
@@ -247,7 +281,12 @@ QJsonValue entityCreate(McpContext& context, const McpArgs& args)
   {
     throwMcpError("could not create \"{}\"", classname);
   }
-  return QJsonObject{{"entity", toJson(context, *entityNode, Detail::Standard)}};
+  auto json = QJsonObject{{"entity", toJson(context, *entityNode, Detail::Standard)}};
+  if (!toolMaterial.empty())
+  {
+    json["tool_material"] = toQString(toolMaterial);
+  }
+  return json;
 }
 
 QJsonValue entityProperties(McpContext& context, const McpArgs& args)
@@ -382,7 +421,7 @@ void registerEntityCommands(McpCommandRegistry& registry)
     {"entity.create",
      "Create a point entity at a position, or turn the selected brushes into a brush "
      "entity",
-     "classname, origin?, properties?, ids?, snap?"},
+     "classname, origin?, properties?, ids?, snap?, tool_material?"},
     entityCreate);
 
   registry.add(

@@ -618,57 +618,74 @@ QJsonValue buildConnect(McpContext& context, const McpArgs& args)
   auto shellMin = axisMin;
   auto shellMax = axisMax;
   {
-    const auto probeZ = floorZ + height / 2.0;
-    const auto step = 8.0;
-    auto firstSolidEnd = std::optional<double>{};
-    auto lastSolidStart = std::optional<double>{};
-    auto inSolid = false;
-    auto runStart = 0.0;
+    // Find the walls this connection has to pierce by reading the geometry beside the
+    // corridor rather than sampling down its middle - the middle may already be open.
+    // The probe volume is the corridor inset in z, so it misses the rooms' floors and
+    // ceilings, and widened across, so it catches the jambs either side of an opening.
+    const auto inset = vm::vec3d{0, 0, 8};
+    const auto widen = alongX ? vm::vec3d{0, thickness + 4.0, 0}
+                              : vm::vec3d{thickness + 4.0, 0, 0};
+    const auto probeVolume =
+      vm::bbox3d{interior.min + inset - widen, interior.max - inset + widen};
+    const auto runs = obstructionRuns(map, probeVolume, alongX ? 0u : 1u);
 
-    for (auto at = axisMin; at <= axisMax + step / 2.0; at += step)
+    if (runs.size() >= 2u)
     {
-      const auto point = alongX ? vm::vec3d{at, crossCenter, probeZ}
-                                : vm::vec3d{crossCenter, at, probeZ};
-      const auto solid = nav::isSolidAt(map, point);
-      if (solid && !inSolid)
-      {
-        inSolid = true;
-        runStart = at;
-      }
-      else if (!solid && inSolid)
-      {
-        inSolid = false;
-        if (!firstSolidEnd)
-        {
-          firstSolidEnd = at;
-        }
-        lastSolidStart = std::nullopt;
-      }
-      else if (solid && !lastSolidStart)
-      {
-        lastSolidStart = runStart;
-      }
+      // Overlap into each wall by half its thickness rather than stopping flush against
+      // it. A wall's bounding box overstates it whenever the wall is angled - a mitered
+      // corner does not fill its own box - so stopping at the box leaves a sliver of void
+      // between corridor and wall, which is a leak. Burying the shell end inside the wall
+      // cannot be seen and cannot leak, which is why wall runs already overlap at corners.
+      shellMin = std::max(shellMin, runs.front().second - thickness / 2.0);
+      shellMax = std::min(shellMax, runs.back().first + thickness / 2.0);
     }
-    if (inSolid)
+    else if (!runs.empty())
     {
-      lastSolidStart = runStart;
-    }
-
-    if (firstSolidEnd)
-    {
-      shellMin = std::max(shellMin, *firstSolidEnd - step);
-    }
-    if (lastSolidStart && *lastSolidStart > shellMin)
-    {
-      // The far wall starts at the first solid sample of its run, so the shell stops
-      // exactly there rather than reaching into it.
-      shellMax = std::min(shellMax, *lastSolidStart);
+      // A single wall between the two spaces: the connection is the opening through it,
+      // and there is no corridor to build.
+      shellMin = shellMax;
     }
     if (shellMax - shellMin < 2.0 * thickness)
     {
-      // The two spaces are separated by a single wall, so there is no corridor between
-      // them - only the opening through it.
       shellMin = shellMax;
+    }
+  }
+
+  // Check the opening actually fits the wall it is about to be cut through. A corridor
+  // placed off-centre in a room's arm overhangs the corner, and the cutter then chews a
+  // hole through the *adjacent* wall as well - which is invisible from inside and opens
+  // the level to the void. This is the single most expensive mistake this command can
+  // make, so it is checked rather than hoped for.
+  auto overhang = QJsonArray{};
+  {
+    const auto probeZ = floorZ + height / 2.0;
+    const auto crossMin = alongX ? interior.min.y() : interior.min.x();
+    const auto crossMax = alongX ? interior.max.y() : interior.max.x();
+
+    for (const auto& run : {std::pair{shellMin, -1.0}, std::pair{shellMax, 1.0}})
+    {
+      // Sample just inside the wall, on the side the corridor is coming from.
+      const auto at = run.first + run.second * (thickness / 4.0);
+      auto open = 0;
+      auto samples = 0;
+      for (auto cross = crossMin + 4.0; cross < crossMax; cross += 16.0)
+      {
+        const auto point = alongX ? vm::vec3d{at, cross, probeZ}
+                                  : vm::vec3d{cross, at, probeZ};
+        ++samples;
+        if (!nav::isSolidAt(map, point))
+        {
+          ++open;
+        }
+      }
+      if (samples > 0 && open > 0)
+      {
+        overhang.append(QJsonObject{
+          {"at", roundCoordinate(run.first)},
+          {"open_samples", open},
+          {"of", samples},
+        });
+      }
     }
   }
 
@@ -755,6 +772,15 @@ QJsonValue buildConnect(McpContext& context, const McpArgs& args)
 
   json["carved_brushes"] = static_cast<int>(carve.brushesCarved);
   json["opening"] = toJson(interior);
+  if (!overhang.isEmpty())
+  {
+    json["overhang"] = overhang;
+    json["warning"] =
+      "the opening is wider than the wall face it goes through, so part of the cut lands "
+      "past the corner and takes a bite out of the wall next to it - which is how a map "
+      "ends up open to the void. Narrow the corridor, or move it so it sits within the "
+      "face it is piercing";
+  }
 
   // Say whether the connection actually works. A corridor that looks right and is not
   // walkable is the failure this command exists to prevent, so it is checked rather than
@@ -829,8 +855,21 @@ QJsonValue buildDoorway(McpContext& context, const McpArgs& args)
   requireNonDegenerate(cutter, "the doorway");
 
   const auto materials = parseMaterials(map, args);
+
+  // An opening is a hole a player walks through, so nothing may stand in its cross section
+  // - not just the wall. A dado, a kick plate or a pipe run straddles the wall face with
+  // half of it projecting into the room, and cutting only the wall's own thickness leaves
+  // that projecting half as a bar across the doorway at knee height. Reaching past the wall
+  // on both sides takes the trim with it. It cannot eat anything else: the cut is still only
+  // as wide and as tall as the opening, so the only geometry it can reach is geometry that
+  // was already blocking the way through.
+  const auto clearance = std::max(args.number("clear", 16.0), 0.0);
+  const auto axis = cutter.size().x() < cutter.size().y() ? vm::vec3d{clearance, 0, 0}
+                                                          : vm::vec3d{0, clearance, 0};
+  const auto cutBounds = vm::bbox3d{cutter.min - axis, cutter.max + axis};
+
   const auto cutterBrush = requireValue(
-    builder.createCuboid(cutter, materials.wall), "could not build the cutting brush");
+    builder.createCuboid(cutBounds, materials.wall), "could not build the cutting brush");
 
   // Carve the geometry directly rather than going through the selection: a room that has
   // been grouped - which is every room these commands build - is selected as one object
@@ -841,12 +880,14 @@ QJsonValue buildDoorway(McpContext& context, const McpArgs& args)
     throwMcpError(
       "nothing was carved - no brush overlaps {} .. {}, so the doorway would open into "
       "solid rock or into thin air; check the wall's position with query.nodes first",
-      toString(cutter.min),
-      toString(cutter.max));
+      toString(cutBounds.min),
+      toString(cutBounds.max));
   }
 
   return QJsonObject{
-    {"cut", toJson(cutter)},
+    {"cut", toJson(cutBounds)},
+    {"opening", toJson(cutter)},
+    {"clear", roundCoordinate(clearance)},
     {"carved_brushes", static_cast<int>(carved.brushesCarved)},
     {"fragments", static_cast<int>(carved.fragmentsProduced)},
   };
@@ -973,8 +1014,10 @@ void registerBuildCommands(McpCommandRegistry& registry)
   registry.add(
     {"build.doorway",
      "Cut an opening through existing walls with a CSG subtract - carves every brush the "
-     "opening touches",
-     "position | bounds, width?, height?, depth?, axis?, anchor?, materials?, snap?"},
+     "opening touches, including trim and pipes that project from the wall face and would "
+     "otherwise be left barring the way through",
+     "position | bounds, width?, height?, depth?, axis?, anchor?, clear?, materials?, "
+     "snap?"},
     buildDoorway);
 
   registry.add(

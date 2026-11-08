@@ -23,6 +23,7 @@
 #include "gl/Material.h"
 #include "mcp/McpArgs.h"
 #include "mcp/McpCommands.h"
+#include "mcp/McpBuildUtils.h"
 #include "mcp/McpContext.h"
 #include "mcp/McpError.h"
 #include "mcp/McpJson.h"
@@ -37,6 +38,11 @@
 #include "mdl/MapFormat.h"
 #include "mdl/Map_CopyPaste.h"
 #include "mdl/Map_Geometry.h"
+#include "mdl/BrushFaceHandle.h"
+#include "gl/MaterialManager.h"
+#include "gl/Material.h"
+#include "mdl/Map_Brushes.h"
+#include "mdl/UpdateBrushFaceAttributes.h"
 #include "mdl/Map_Groups.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/PasteType.h"
@@ -422,6 +428,41 @@ QJsonValue place(McpContext& context, const McpArgs& args)
     }
   }
 
+  // A prefab is dropped at a position the caller worked out from a plan, which knows
+  // nothing about what is already standing there. Check it the same way the builders do.
+  const auto collidePolicy =
+    args.enumValue("collide", {"off", "warn", "refuse"}, "warn");
+  auto collisions = QJsonObject{};
+  if (collidePolicy != "off")
+  {
+    auto placed = std::vector<mdl::Brush>{};
+    auto placedNodes = std::vector<const mdl::Node*>{};
+    for (const auto* brushNode : map.selection().allBrushes())
+    {
+      placed.push_back(brushNode->brush());
+      placedNodes.push_back(brushNode);
+    }
+
+    const auto report = findCollisions(
+      map, placed, args.number("joint_tolerance", 16.0), placedNodes);
+    if (report.penetrations > 0u)
+    {
+      if (collidePolicy == "refuse")
+      {
+        transaction.cancel();
+        throwMcpError(
+          "prefab \"{}\" would pass through geometry that is already at {} - move it, or "
+          "pass collide \"warn\" to place it anyway",
+          prefab.id,
+          toString(target));
+      }
+      collisions["penetrations"] = static_cast<int>(report.penetrations);
+      collisions["warning"] =
+        "this prefab passes through geometry that was already there - it was placed "
+        "anyway; check it or move it";
+    }
+  }
+
   // Half-Life prefabs reference Half-Life textures. If the open map does not have those
   // WADs loaded the geometry is still correct, but every face will be untextured, and it
   // is much better to say so than to let it be discovered in a screenshot.
@@ -437,12 +478,83 @@ QJsonValue place(McpContext& context, const McpArgs& args)
     }
   }
 
+  // Prefabs name their materials the way the editor they came from did - bare, with no
+  // collection prefix. A map whose materials live in folders therefore resolves none of
+  // them, and the prefab arrives as a featureless grey mass that reads as unfinished
+  // geometry rather than as a crate. Where the same name exists under some collection,
+  // point the face at it; the whole library is unusable otherwise.
+  auto remapped = QJsonObject{};
+  if (!missing.empty() && args.boolean("remap_materials", true))
+  {
+    const auto prefabBrushes = map.selection().allBrushes();
+
+    for (const auto& name : missing)
+    {
+      auto replacement = std::string{};
+      for (const auto* candidate : map.materialManager().materials())
+      {
+        const auto& full = candidate->name();
+        const auto slash = full.find_last_of('/');
+        const auto base = slash == std::string::npos ? full : full.substr(slash + 1u);
+        if (kdl::ci::str_is_equal(base, name))
+        {
+          replacement = full;
+          break;
+        }
+      }
+      if (replacement.empty())
+      {
+        continue;
+      }
+
+      auto handles = std::vector<mdl::BrushFaceHandle>{};
+      for (auto* brushNode : prefabBrushes)
+      {
+        const auto& faces = brushNode->brush().faces();
+        for (auto i = size_t{0}; i < faces.size(); ++i)
+        {
+          if (faces[i].materialName() == name)
+          {
+            handles.emplace_back(brushNode, i);
+          }
+        }
+      }
+      if (handles.empty())
+      {
+        continue;
+      }
+
+      mdl::deselectAll(map);
+      mdl::selectBrushFaces(map, handles);
+      auto request = mdl::UpdateBrushFaceAttributes{};
+      request.materialName = replacement;
+      mdl::setBrushFaceAttributes(map, request);
+      remapped[toQString(name)] = toQString(replacement);
+    }
+
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {prefabBrushes.begin(), prefabBrushes.end()});
+
+    for (const auto& key : remapped.keys())
+    {
+      missing.erase(key.toStdString());
+    }
+  }
+
   auto json = QJsonObject{
     {"prefab", prefabToJson(prefab, false)},
     {"placed_at", toJson(target)},
     {"anchor", toQString(anchor)},
     {"rotation", rotation},
   };
+  for (auto it = collisions.begin(); it != collisions.end(); ++it)
+  {
+    json[it.key()] = it.value();
+  }
+  if (!remapped.isEmpty())
+  {
+    json["remapped_materials"] = remapped;
+  }
 
   if (args.boolean("group", true))
   {
@@ -499,7 +611,7 @@ void registerPrefabCommands(McpCommandRegistry& registry)
   registry.add(
     {"prefab.place",
      "Place a prefab in the map at a position, optionally rotated and grouped",
-     "id, position, anchor?, rotation?, snap?, group?, group_name?"},
+     "id, position, anchor?, rotation?, snap?, group?, group_name?, collide?, joint_tolerance?, remap_materials?"},
     place);
 }
 

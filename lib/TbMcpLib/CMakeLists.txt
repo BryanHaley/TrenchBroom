@@ -27,6 +27,7 @@ target_sources(TbMcpLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpNavigation.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpNodeRegistry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpPrefabLibrary.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/McpProps.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpQuery.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpSerialize.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/McpShapes.cpp
@@ -43,6 +44,7 @@ target_sources(TbMcpLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpError.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpJson.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpNavigation.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpProps.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpNodeRegistry.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpPrefabLibrary.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/mcp/McpQuery.h

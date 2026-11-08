@@ -273,11 +273,31 @@ CarveResult carveOut(
 
   for (auto* target : targets)
   {
+    // The faces the cut creates inherit the material of the brush being cut, so a doorway
+    // reveal shows the wall it was cut through. Handing them the editor's current material
+    // instead leaves every reveal in whatever happened to be selected at the time - often
+    // nothing at all, which is how a map ends up full of untextured door jambs.
+    //
+    // Which of the brush's materials that is has to be decided by area rather than by face
+    // order. A brush that has been cut before carries the previous reveal's material on
+    // some small end face, and face order is arbitrary, so taking the first face can hand
+    // the new reveal a material that covers almost none of the brush - a dado band whose
+    // cut ends come out in the wall's material rather than its own. The material covering
+    // the most surface is what the brush reads as.
+    const auto& faces = target->brush().faces();
+    auto areaByMaterial = std::map<std::string, double>{};
+    for (const auto& face : faces)
+    {
+      areaByMaterial[face.materialName()] += face.area();
+    }
+    const auto widest = std::ranges::max_element(
+      areaByMaterial, {}, [](const auto& entry) { return entry.second; });
+    const auto revealMaterial = widest == areaByMaterial.end()
+                                  ? map.currentMaterialName()
+                                  : widest->first;
+
     auto fragments = target->brush().subtract(
-      map.worldNode().mapFormat(),
-      map.worldBounds(),
-      map.currentMaterialName(),
-      subtrahends);
+      map.worldNode().mapFormat(), map.worldBounds(), revealMaterial, subtrahends);
 
     auto kept = std::vector<mdl::Node*>{};
     auto carved = false;
@@ -434,13 +454,59 @@ std::vector<size_t> CollisionReport::penetratingCandidates() const
   return result;
 }
 
+std::vector<std::pair<double, double>> obstructionRuns(
+  mdl::Map& map, const vm::bbox3d& volume, const size_t axis)
+{
+  auto brushes = std::vector<mdl::BrushNode*>{};
+  collectPhysicalBrushes(map.worldNode(), brushes);
+
+  auto runs = std::vector<std::pair<double, double>>{};
+  for (const auto* node : brushes)
+  {
+    const auto& bounds = node->brush().bounds();
+    if (bounds.intersects(volume))
+    {
+      runs.emplace_back(bounds.min[axis], bounds.max[axis]);
+    }
+  }
+
+  std::ranges::sort(runs, [](const auto& lhs, const auto& rhs) {
+    return lhs.first < rhs.first;
+  });
+
+  auto merged = std::vector<std::pair<double, double>>{};
+  for (const auto& run : runs)
+  {
+    if (!merged.empty() && run.first <= merged.back().second + 1e-6)
+    {
+      merged.back().second = std::max(merged.back().second, run.second);
+    }
+    else
+    {
+      merged.push_back(run);
+    }
+  }
+  return merged;
+}
+
 CollisionReport findCollisions(
   mdl::Map& map,
   const std::vector<mdl::Brush>& candidates,
-  const double jointTolerance)
+  const double jointTolerance,
+  const std::vector<const mdl::Node*>& exclude)
 {
   auto existing = std::vector<mdl::BrushNode*>{};
   collectPhysicalBrushes(map.worldNode(), existing);
+  if (!exclude.empty())
+  {
+    // A prefab is already in the map by the time it can be checked, so it has to be
+    // excluded from its own collision test or every piece would collide with its
+    // neighbours in the same assembly.
+    std::erase_if(existing, [&](const auto* node) {
+      return std::ranges::find(exclude, static_cast<const mdl::Node*>(node))
+             != exclude.end();
+    });
+  }
 
   auto report = CollisionReport{};
   for (auto i = size_t{0}; i < candidates.size(); ++i)

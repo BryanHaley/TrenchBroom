@@ -370,11 +370,12 @@ QJsonValue layers(McpContext& context, const McpArgs& args)
   if (action == "set_current")
   {
     auto& layerNode = requireLayer(context, args);
-    if (!mdl::canSetCurrentLayer(map, &layerNode))
+    // Setting the layer that is already current is a no-op, not a mistake: a batch that
+    // sets its layer up front should not fail because the previous batch left it there.
+    if (mdl::canSetCurrentLayer(map, &layerNode))
     {
-      throwMcpError("\"{}\" is already the current layer", layerNode.name());
+      mdl::setCurrentLayer(map, &layerNode);
     }
-    mdl::setCurrentLayer(map, &layerNode);
     return QJsonObject{{"current_layer", toQString(layerNode.name())}};
   }
 

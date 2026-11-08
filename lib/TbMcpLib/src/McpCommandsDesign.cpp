@@ -541,6 +541,44 @@ QJsonValue queryClearance(McpContext& context, const McpArgs& args)
   return json;
 }
 
+QJsonValue queryLeaks(McpContext& context, const McpArgs& args)
+{
+  auto& map = context.requireMap();
+
+  auto params = nav::NavParams{};
+  params.cellSize = args.number("cell_size", 24.0);
+  const auto region = args.optionalBounds("region").value_or(nav::defaultNavRegion(map));
+
+  const auto traceFrom = args.optionalVec3("from");
+  const auto result = nav::findLeaks(map, params, region, traceFrom);
+
+  auto points = QJsonArray{};
+  for (const auto& point : result.leakPoints)
+  {
+    points.append(toJson(point));
+  }
+
+  auto json = QJsonObject{
+    {"sealed", result.sealed},
+    {"leaking_cells", static_cast<int>(result.leakingSpans)},
+    {"cell_size", params.cellSize},
+    {"leak_points", points},
+  };
+  if (!result.escapePath.empty())
+  {
+    json["escape_path"] = toJson(result.escapePath);
+    json["hole_near"] = toJson(result.escapePath.back());
+  }
+  if (!result.sealed)
+  {
+    json["advice"] =
+      "the outside reached these standing positions, so the shell is open somewhere near "
+      "each of them - look for a wall that stops short of the floor or ceiling, a carve "
+      "that went through the outside face, or a room whose footprint does not close";
+  }
+  return json;
+}
+
 QJsonValue queryValidate(McpContext& context, const McpArgs& args)
 {
   auto& map = context.requireMap();
@@ -568,6 +606,10 @@ QJsonValue queryValidate(McpContext& context, const McpArgs& args)
     const auto brushes = brushesUnder(map.worldNode());
     auto overlapping = 0;
     auto withinAssemblies = 0;
+    auto duplicates = 0;
+    auto containments = 0;
+    // Collected separately so they can be reported ahead of the ordinary overlaps.
+    auto redundant = QJsonArray{};
     for (auto i = size_t{0}; i < brushes.size(); ++i)
     {
       for (auto j = i + 1u; j < brushes.size(); ++j)
@@ -597,20 +639,74 @@ QJsonValue queryValidate(McpContext& context, const McpArgs& args)
           }
         }
         ++overlapping;
-        addProblem(
-          "overlapping_brushes",
-          "two solid brushes share volume - one of them is redundant, and the pair will "
-          "z-fight where their faces coincide",
-          QJsonObject{
-            {"ids",
-             QJsonArray{
-               static_cast<double>(context.idFor(*brushes[i])),
-               static_cast<double>(context.idFor(*brushes[j]))}},
-            {"overlap", toJson(shared)},
+
+        // Sort the wheat from the chaff. Most overlaps in a finished map are deliberate:
+        // a dado band is built to straddle the wall face with half of it buried, a pipe
+        // bracket is meant to bite into its pipe. Reporting those alongside real mistakes
+        // buries the mistakes - six hundred "problems" that are almost all correct is the
+        // same as no report at all, especially once the limit truncates it.
+        //
+        // What is never deliberate is one brush duplicating another, or one sitting
+        // wholly inside another. Those are pure waste and they z-fight on every coplanar
+        // face, which is what a stripe of flickering black across a floor actually is.
+        // They go first, and they are named differently, so the genuine faults are at the
+        // top of the list instead of on page four.
+        const auto boundsA = a.bounds();
+        const auto boundsB = b.bounds();
+        const auto duplicate =
+          vm::is_equal(boundsA.min, boundsB.min, 1.0)
+          && vm::is_equal(boundsA.max, boundsB.max, 1.0);
+        const auto contained = !duplicate
+                               && (boundsA.contains(boundsB) || boundsB.contains(boundsA));
+
+        auto record = QJsonObject{
+          {"ids",
+           QJsonArray{
+             static_cast<double>(context.idFor(*brushes[i])),
+             static_cast<double>(context.idFor(*brushes[j]))}},
+          {"overlap", toJson(shared)},
+        };
+
+        if (duplicate)
+        {
+          ++duplicates;
+          redundant.append(QJsonObject{
+            {"kind", QStringLiteral("duplicate_brush")},
+            {"detail",
+             QStringLiteral(
+               "two brushes occupy the same box - one is pure waste and the pair will "
+               "z-fight across every face. Delete one")},
+            {"ids", record["ids"]},
+            {"overlap", record["overlap"]},
           });
+        }
+        else if (contained)
+        {
+          ++containments;
+          redundant.append(QJsonObject{
+            {"kind", QStringLiteral("contained_brush")},
+            {"detail",
+             QStringLiteral(
+               "one brush sits wholly inside another, so it adds nothing but z-fighting "
+               "where their faces coincide. Delete the inner one")},
+            {"ids", record["ids"]},
+            {"overlap", record["overlap"]},
+          });
+        }
+        else
+        {
+          addProblem(
+            "overlapping_brushes",
+            "two solid brushes share volume - one of them may be redundant, and the pair "
+            "will z-fight where their faces coincide. Trim or dressing built to straddle "
+            "a wall face is expected to show up here",
+            record);
+        }
       }
     }
     counts["overlapping_pairs"] = overlapping;
+    counts["duplicate_brushes"] = duplicates;
+    counts["contained_brushes"] = containments;
     counts["joints_within_assemblies"] = withinAssemblies;
     if (acrossGroupsOnly && withinAssemblies > 0)
     {
@@ -618,6 +714,30 @@ QJsonValue queryValidate(McpContext& context, const McpArgs& args)
         "pairs that share volume inside one group are counted separately and not "
         "reported: pieces of an assembly are meant to meet. Pass across_groups false to "
         "see them";
+    }
+    if (duplicates > 0 || containments > 0)
+    {
+      counts["overlap_advice"] =
+        "duplicate and contained brushes are listed first and are always worth deleting; "
+        "the plain overlaps after them are mostly trim meeting the wall it is mounted on";
+
+      // Overlaps are the first check, so everything in `problems` so far is an ordinary
+      // overlap. Put the redundant brushes in front of them and let the limit bite on the
+      // tail, where it costs nothing.
+      auto ordered = redundant;
+      for (const auto& entry : problems)
+      {
+        if (static_cast<size_t>(ordered.size()) >= limit)
+        {
+          break;
+        }
+        ordered.append(entry);
+      }
+      while (static_cast<size_t>(ordered.size()) > limit)
+      {
+        ordered.removeLast();
+      }
+      problems = ordered;
     }
   }
 
@@ -700,6 +820,27 @@ QJsonValue queryValidate(McpContext& context, const McpArgs& args)
                              "check what the player can get to";
   }
 
+  if (args.boolean("leaks", true))
+  {
+    auto leakParams = nav::NavParams{};
+    leakParams.cellSize = args.number("leak_cell_size", 32.0);
+    const auto leaks =
+      nav::findLeaks(map, leakParams, nav::defaultNavRegion(map));
+    counts["sealed"] = leaks.sealed;
+    if (!leaks.sealed)
+    {
+      counts["leaking_cells"] = static_cast<int>(leaks.leakingSpans);
+      for (const auto& point : leaks.leakPoints)
+      {
+        addProblem(
+          "leak",
+          "the void outside the map reaches this spot - the shell is open nearby, which "
+          "means the compiler cannot tell inside from outside",
+          QJsonObject{{"point", toJson(point)}});
+      }
+    }
+  }
+
   return QJsonObject{
     {"problem_count", problems.size()},
     {"problems", problems},
@@ -726,8 +867,17 @@ void registerDesignCommands(McpCommandRegistry& registry)
      "Sweep the map for the structural mistakes that are invisible one room at a time: "
      "brushes sharing volume, and areas the player cannot reach. Pass \"from\" to check "
      "reachability from the player start",
-     "from?, overlaps?, across_groups?, limit?"},
+     "from?, overlaps?, across_groups?, leaks?, leak_cell_size?, limit?"},
     queryValidate);
+
+  registry.add(
+    {"query.leaks",
+     "Check the map is watertight by flooding the empty space from outside and seeing "
+     "whether it gets in. Pass \"from\" (a point inside the level) to trace the route "
+     "the void takes to get out - where that path crosses what should be a wall is the "
+     "hole, which is the only part of a leak report you can act on",
+     "from?, cell_size?, region?"},
+    queryLeaks);
 
   registry.add(
     {"design.critique",

@@ -33,6 +33,9 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <array>
+#include <string_view>
+#include <deque>
 #include <numbers>
 #include <queue>
 #include <unordered_map>
@@ -98,11 +101,29 @@ bool blocksMovement(const mdl::Node& node)
     {
       const auto classname = entity->entity().classname();
       // Worldspawn is solid; so is anything else with a brush unless it is explicitly a
-      // decoration. Doors and platforms are left solid deliberately - a route that only
-      // exists while a door happens to be open is not a route the level can rely on.
-      return classname != "func_illusionary" && classname != "func_detail_illusionary"
-             && classname != "trigger_multiple" && classname != "trigger_once"
-             && classname != "trigger_hurt" && classname != "func_ladder";
+      // decoration, a trigger, or a door.
+      //
+      // Doors have to count as openings rather than as walls. In a Half-Life-style level a
+      // door in a doorway is the normal way two rooms connect, so treating one as solid
+      // reports every room behind it as unreachable - which turns a working level into a
+      // page of false failures and sends you looking for a hole that was never there. A
+      // door standing closed in the editor is still a route; the question reachability
+      // answers is whether the player can get there at all.
+      //
+      // Moving platforms are deliberately NOT in this list. A func_plat or a func_train at
+      // rest is usually the floor the player stands on, so ignoring it would delete real
+      // standing room and produce the opposite false report.
+      static const auto passable = std::array<std::string_view, 9>{
+        "func_illusionary",
+        "func_detail_illusionary",
+        "trigger_multiple",
+        "trigger_once",
+        "trigger_hurt",
+        "func_ladder",
+        "func_door",
+        "func_door_rotating",
+        "func_wall_toggle"};
+      return std::ranges::find(passable, classname) == passable.end();
     }
     parent = parent->parent();
   }
@@ -724,6 +745,313 @@ const NavGrid& NavCache::grid(
     *rebuilt = false;
   }
   return *m_grid;
+}
+
+LeakResult findLeaks(
+  mdl::Map& map,
+  const NavParams& params,
+  const vm::bbox3d& region,
+  const std::optional<vm::vec3d>& traceFrom)
+{
+  // Sample the whole volume, not just the standable surfaces: a leak is about the empty
+  // space being continuous from outside to inside, which is a three-dimensional question.
+  const auto grid = buildNavGrid(map, params, region);
+  if (grid.empty())
+  {
+    return {};
+  }
+
+  auto brushes = std::vector<const mdl::BrushNode*>{};
+  collectBrushes(map.worldNode(), brushes);
+
+  const auto nx = grid.nx;
+  const auto ny = grid.ny;
+  const auto nz =
+    std::max(1, static_cast<int>(std::ceil(region.size().z() / params.cellSize)));
+  const auto columnCount = static_cast<size_t>(nx) * static_cast<size_t>(ny);
+
+  const auto voxel = [&](const int ix, const int iy, const int iz) {
+    return (static_cast<size_t>(iz) * static_cast<size_t>(ny) + static_cast<size_t>(iy))
+             * static_cast<size_t>(nx)
+           + static_cast<size_t>(ix);
+  };
+
+  auto blocked = std::vector<uint8_t>(columnCount * static_cast<size_t>(nz), 0u);
+
+  // Mark occupancy by testing each cell against the brush itself, not by sampling a point
+  // at the cell's centre. Point sampling silently misses any wall thinner than the cell -
+  // and every wall here is 16 units thick - which turns a sealed map into a map full of
+  // imaginary leaks. This way the answer does not depend on the cell size.
+  for (const auto* brushNode : brushes)
+  {
+    const auto& brush = brushNode->brush();
+    const auto& bounds = brush.bounds();
+
+    const auto lo = [&](const double value, const double origin) {
+      return static_cast<int>(std::floor((value - origin) / params.cellSize));
+    };
+    const auto ix0 = std::max(0, lo(bounds.min.x(), region.min.x()));
+    const auto ix1 = std::min(nx - 1, lo(bounds.max.x(), region.min.x()));
+    const auto iy0 = std::max(0, lo(bounds.min.y(), region.min.y()));
+    const auto iy1 = std::min(ny - 1, lo(bounds.max.y(), region.min.y()));
+    const auto iz0 = std::max(0, lo(bounds.min.z(), region.min.z()));
+    const auto iz1 = std::min(nz - 1, lo(bounds.max.z(), region.min.z()));
+
+    for (auto iz = iz0; iz <= iz1; ++iz)
+    {
+      for (auto iy = iy0; iy <= iy1; ++iy)
+      {
+        for (auto ix = ix0; ix <= ix1; ++ix)
+        {
+          const auto index = voxel(ix, iy, iz);
+          if (blocked[index])
+          {
+            continue;
+          }
+          const auto cell = vm::bbox3d{
+            vm::vec3d{
+              region.min.x() + static_cast<double>(ix) * params.cellSize,
+              region.min.y() + static_cast<double>(iy) * params.cellSize,
+              region.min.z() + static_cast<double>(iz) * params.cellSize},
+            vm::vec3d{
+              region.min.x() + static_cast<double>(ix + 1) * params.cellSize,
+              region.min.y() + static_cast<double>(iy + 1) * params.cellSize,
+              region.min.z() + static_cast<double>(iz + 1) * params.cellSize}};
+          if (brush.intersects(cell))
+          {
+            blocked[index] = 1u;
+          }
+        }
+      }
+    }
+  }
+
+  // Flood the empty space inward from the edge of the sampled region, which is by
+  // construction outside anything the map encloses.
+  auto outside = std::vector<uint8_t>(blocked.size(), 0u);
+  auto stack = std::vector<std::array<int, 3>>{};
+  const auto push = [&](const int ix, const int iy, const int iz) {
+    if (ix < 0 || iy < 0 || iz < 0 || ix >= nx || iy >= ny || iz >= nz)
+    {
+      return;
+    }
+    const auto index = voxel(ix, iy, iz);
+    if (!blocked[index] && !outside[index])
+    {
+      outside[index] = 1u;
+      stack.push_back({ix, iy, iz});
+    }
+  };
+
+  for (auto iz = 0; iz < nz; ++iz)
+  {
+    for (auto iy = 0; iy < ny; ++iy)
+    {
+      push(0, iy, iz);
+      push(nx - 1, iy, iz);
+    }
+    for (auto ix = 0; ix < nx; ++ix)
+    {
+      push(ix, 0, iz);
+      push(ix, ny - 1, iz);
+    }
+  }
+  for (auto iy = 0; iy < ny; ++iy)
+  {
+    for (auto ix = 0; ix < nx; ++ix)
+    {
+      push(ix, iy, 0);
+      push(ix, iy, nz - 1);
+    }
+  }
+
+  while (!stack.empty())
+  {
+    const auto [ix, iy, iz] = stack.back();
+    stack.pop_back();
+    push(ix + 1, iy, iz);
+    push(ix - 1, iy, iz);
+    push(ix, iy + 1, iz);
+    push(ix, iy - 1, iz);
+    push(ix, iy, iz + 1);
+    push(ix, iy, iz - 1);
+  }
+
+  auto result = LeakResult{};
+
+  // Trace the way out. Knowing that a map leaks is nearly useless on its own - the flood
+  // fills the whole interior, so every interior cell looks like a leak. Walking a route
+  // from inside to open air and reporting it is what actually points at the hole: the
+  // place the path crosses what should have been a wall.
+  if (traceFrom)
+  {
+    auto ix = 0;
+    auto iy = 0;
+    auto iz = 0;
+    const auto inRange = [&](const int x, const int y, const int z) {
+      return x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz;
+    };
+    ix = static_cast<int>(std::floor((traceFrom->x() - region.min.x()) / params.cellSize));
+    iy = static_cast<int>(std::floor((traceFrom->y() - region.min.y()) / params.cellSize));
+    iz = static_cast<int>(std::floor((traceFrom->z() - region.min.z()) / params.cellSize));
+
+    // A caller naturally passes a standing position - the player start, or one of the leak
+    // points this very function reports, both of which are at the agent's feet. That cell
+    // straddles the floor and so is solid, and tracing from a solid cell finds nothing.
+    // Rather than silently returning no route, look for open air nearby: straight up first,
+    // because a floor is the usual reason the cell is solid, then out to the sides.
+    if (inRange(ix, iy, iz) && blocked[voxel(ix, iy, iz)])
+    {
+      const auto lift = static_cast<int>(std::ceil(params.agentHeight / params.cellSize));
+      auto found = false;
+      for (auto dz = 1; dz <= lift && !found; ++dz)
+      {
+        if (inRange(ix, iy, iz + dz) && !blocked[voxel(ix, iy, iz + dz)])
+        {
+          iz += dz;
+          found = true;
+        }
+      }
+      for (auto radius = 1; radius <= 2 && !found; ++radius)
+      {
+        for (auto dz = 0; dz <= lift && !found; ++dz)
+        {
+          for (auto dy = -radius; dy <= radius && !found; ++dy)
+          {
+            for (auto dx = -radius; dx <= radius && !found; ++dx)
+            {
+              if (
+                inRange(ix + dx, iy + dy, iz + dz)
+                && !blocked[voxel(ix + dx, iy + dy, iz + dz)])
+              {
+                ix += dx;
+                iy += dy;
+                iz += dz;
+                found = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (inRange(ix, iy, iz) && !blocked[voxel(ix, iy, iz)])
+    {
+      auto cameFrom = std::unordered_map<size_t, size_t>{};
+      auto seen = std::vector<uint8_t>(blocked.size(), 0u);
+      auto queue = std::deque<std::array<int, 3>>{{ix, iy, iz}};
+      seen[voxel(ix, iy, iz)] = 1u;
+      auto exit = std::optional<std::array<int, 3>>{};
+
+      while (!queue.empty() && !exit)
+      {
+        const auto [cx, cy, cz] = queue.front();
+        queue.pop_front();
+        if (cx == 0 || cy == 0 || cz == 0 || cx == nx - 1 || cy == ny - 1 || cz == nz - 1)
+        {
+          exit = std::array<int, 3>{cx, cy, cz};
+          break;
+        }
+        static constexpr int Dx[] = {1, -1, 0, 0, 0, 0};
+        static constexpr int Dy[] = {0, 0, 1, -1, 0, 0};
+        static constexpr int Dz[] = {0, 0, 0, 0, 1, -1};
+        for (auto d = 0; d < 6; ++d)
+        {
+          const auto tx = cx + Dx[d];
+          const auto ty = cy + Dy[d];
+          const auto tz = cz + Dz[d];
+          if (!inRange(tx, ty, tz))
+          {
+            continue;
+          }
+          const auto index = voxel(tx, ty, tz);
+          if (blocked[index] || seen[index])
+          {
+            continue;
+          }
+          seen[index] = 1u;
+          cameFrom[index] = voxel(cx, cy, cz);
+          queue.push_back({tx, ty, tz});
+        }
+      }
+
+      if (exit)
+      {
+        auto trail = std::vector<size_t>{};
+        for (auto index = voxel((*exit)[0], (*exit)[1], (*exit)[2]);;)
+        {
+          trail.push_back(index);
+          const auto it = cameFrom.find(index);
+          if (it == cameFrom.end())
+          {
+            break;
+          }
+          index = it->second;
+        }
+        std::ranges::reverse(trail);
+
+        // Thin the trail to its turns so the report is readable.
+        auto previous = vm::vec3d{};
+        for (auto i = size_t{0}; i < trail.size(); ++i)
+        {
+          const auto index = trail[i];
+          const auto cz = static_cast<int>(index / (columnCount));
+          const auto rest = index % columnCount;
+          const auto cy = static_cast<int>(rest / static_cast<size_t>(nx));
+          const auto cx = static_cast<int>(rest % static_cast<size_t>(nx));
+          const auto point = vm::vec3d{
+            region.min.x() + (static_cast<double>(cx) + 0.5) * params.cellSize,
+            region.min.y() + (static_cast<double>(cy) + 0.5) * params.cellSize,
+            region.min.z() + (static_cast<double>(cz) + 0.5) * params.cellSize};
+          if (i == 0u || i + 1u == trail.size() || vm::length(point - previous) > 96.0)
+          {
+            result.escapePath.push_back(point);
+            previous = point;
+          }
+        }
+      }
+    }
+  }
+
+  // Anywhere the player can stand that the outside reached is a hole in the shell.
+  for (auto iy = 0; iy < ny; ++iy)
+  {
+    for (auto ix = 0; ix < nx; ++ix)
+    {
+      const auto column = grid.columnIndex(ix, iy);
+      for (const auto& span : grid.columns[column])
+      {
+        if (!span.clear)
+        {
+          continue;
+        }
+        // Only roofed space counts. The outside reaching an outdoor surface - the top of
+        // a sealed building, say - is not a leak, it is the outside doing its job; a
+        // sealed interior is one with something over it.
+        if (static_cast<double>(span.ceilingZ) >= region.max.z() - params.cellSize)
+        {
+          continue;
+        }
+        const auto probeZ = static_cast<double>(span.floorZ) + params.cellSize;
+        const auto iz =
+          static_cast<int>(std::floor((probeZ - region.min.z()) / params.cellSize));
+        if (iz < 0 || iz >= nz || !outside[voxel(ix, iy, iz)])
+        {
+          continue;
+        }
+        ++result.leakingSpans;
+        result.sealed = false;
+        // Report a manageable sample rather than every cell of a large breach.
+        if (result.leakPoints.size() < 24u)
+        {
+          const auto center = grid.columnCenter(ix, iy);
+          result.leakPoints.push_back(
+            vm::vec3d{center.x(), center.y(), static_cast<double>(span.floorZ)});
+        }
+      }
+    }
+  }
+  return result;
 }
 
 std::vector<std::pair<double, double>> solidColumn(

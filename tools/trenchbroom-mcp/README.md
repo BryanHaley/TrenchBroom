@@ -81,6 +81,14 @@ a fraction as much and is easier to reason about:
 `view_screenshot` is still there for judging how something *looks*; `view_camera` with
 `frame` aims at a box or the selection first.
 
+**Check the two things a picture cannot show.** `query_leaks` floods the map from outside
+and reports whether the void gets in - and given a `from` point, traces the route it takes,
+so the report names the hole rather than just the symptom. `nav_reachable` from the player
+start reports, by layer and group name, everything the player *cannot* walk to. These catch
+the two failures that survive any amount of visual review: a shell with a hole in it, and a
+level that has quietly become several disconnected islands because a rack got parked in
+front of a door.
+
 **Reach for a prefab before brushwork.** `prefab_list` searches installed prefab
 libraries by text, category, tag or maximum size; `prefab_place` drops one into the map,
 grouped and correctly aligned. A crate, a working charger, a rideable train or a cliff
@@ -134,6 +142,7 @@ represented properly.
 | `query_validate` | Brushes sharing volume, and unreachable areas, in one sweep. |
 | `query_sightlines` | How far you can see from a point, and whether a specific landmark is visible. |
 | `design_critique` | How each room measures against human scale and proportion - which are boxes, which are corridors in disguise. |
+| `query_leaks` | Is the shell watertight? Pass `from` and it traces the route the void takes to escape, so the hole has an address rather than being "somewhere". |
 
 The field is rebuilt automatically when the map changes and cached otherwise, so calling
 `nav_path` repeatedly during a build costs almost nothing after the first call. Defaults
@@ -163,6 +172,36 @@ probes what is beside each deck edge and rails only genuine fall edges - a run a
 wall, or one that continues onto a floor at the same level, gets none, because a railing
 there fences off the connection the walkway was built to make. `supports: true` drops posts
 wherever there is something below to land on.
+
+**Dress the space, or it stays a box.** A correctly proportioned, watertight, well-lit room
+with nothing in it is still an empty room, and that is what a blockout looks like until
+something crosses its walls. `build_trim` runs a band round a room at a height - a dado, a
+kick plate, a hazard stripe - and `build_pipes` runs a bundle of pipes with brackets along
+a path. Those two do most of the work: the band gives a wall a size the player can measure
+against, and the services give it a datum and a rhythm. After that, the thing the room is
+*for* - hooks, a grinder, lockers, cages - is what makes it nameable, and a room the player
+can name is one they can navigate by.
+
+**Fill rooms with the things they are for.** `build_prop` builds low-resolution furniture
+into a box you specify - table, bench, block, shelf, drum, tank, cabinet, bin, panel, saw,
+hook, trolley. Architecture makes a room; props make it a place, and the *right* props make
+it nameable: a hopper feeding a pit says "grinder room", a saw and a butcher's block say
+"cutting room", and a room the player can name is a landmark they navigate by. Note that
+much of the Half-Life texture set is made for objects rather than surfaces - `+0FUSEBOX`,
+`LAB1_PANEL*`, `OUT_BOX2*`, `C3A1_CRATE*` - and that props nearly always need `uv: "fit"`,
+because a wall-scale material on table-scale geometry renders as noise.
+
+**Invisible brushes take tool textures.** `entity.create` gives `trigger_*` volumes `SKIP`
+and `func_ladder` / `func_monsterclip` `CLIP` automatically, from the classname; pass
+`tool_material` to override. A trigger carrying a real texture is compiled and lit for
+faces nobody sees, and fills the editor with solid-looking boxes that hide what is behind
+them.
+
+**Prefabs get their materials remapped.** A prefab names its materials the way its source
+editor did - bare, no collection prefix - so a map whose materials live in folders resolves
+none of them and the prefab arrives as a featureless grey mass. `prefab_place` looks each
+missing name up by basename and repoints the face, reporting what it changed in
+`remapped_materials`. It also takes `collide`.
 
 **Batch anything multi-step.** `tb_batch` runs a list of commands as a single undo step
 without a round trip between them. If a step fails the whole batch rolls back and the map
@@ -249,6 +288,13 @@ picks a different reference point, `rotation` turns it about that point, and
 `missing_materials` in the reply lists any textures the open map has not loaded - useful,
 because a Half-Life prefab in a map without the Half-Life WADs is geometrically correct
 and completely untextured.
+
+`remap_materials` (on by default) matches the bare names a prefab uses (`BCRATE02`) against
+what the open map has them under (`halflife/BCRATE02`) and reports the result as
+`remapped_materials`. Without it a prefab arrives as featureless grey. Worth knowing:
+`query_materials used_only` lists only materials that *resolved*, so a face pointing at a
+name that does not exist never shows up there - to audit a finished map for unresolved
+names, read the saved `.map` and look for material tokens without the mod prefix.
 
 ### Building a collection
 

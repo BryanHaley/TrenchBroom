@@ -28,6 +28,7 @@
 #include "mcp/McpError.h"
 #include "mcp/McpJson.h"
 #include "mcp/McpNavigation.h"
+#include "mcp/McpProps.h"
 #include "mcp/McpSerialize.h"
 #include "mcp/McpShapes.h"
 #include "mdl/Brush.h"
@@ -461,6 +462,320 @@ std::vector<RailRun> freeEdgeRuns(
   return runs;
 }
 
+/**
+ * A run of parallel pipes along a path, with brackets holding them to the wall.
+ *
+ * Services on display are what make an industrial interior read as one. A blank wall is
+ * a blank wall at any texture resolution; a wall with a pipe run across it has a datum,
+ * a rhythm from the brackets, and something for light to catch on.
+ */
+QJsonValue buildPipes(McpContext& context, const McpArgs& args)
+{
+  auto& map = context.requireMap();
+  const auto builder = makeBrushBuilder(map);
+  const auto material = args.string("material", map.currentMaterialName());
+
+  const auto path = args.vec3Array("path");
+  if (path.size() < 2u)
+  {
+    throw McpError{"path: a pipe run needs at least two points"};
+  }
+
+  const auto count = std::max(size_t{1}, args.count("count", 3u));
+  const auto radius = args.number("radius", 8.0);
+  const auto sides = std::max(size_t{3}, args.count("sides", 8u));
+  const auto spacing = args.number("spacing", radius * 2.5);
+  const auto stack = args.enumValue("stack", {"vertical", "horizontal"}, "horizontal");
+  const auto bracketSpacing = args.number("bracket_spacing", 192.0);
+  const auto withBrackets = args.boolean("brackets", true);
+
+  // Offsets are measured from the centre of the bundle so the path stays its middle.
+  const auto span = static_cast<double>(count - 1u) * spacing;
+  auto brushSets = shapes::BrushSet{};
+
+  for (auto i = size_t{0}; i < count; ++i)
+  {
+    const auto offsetAmount = -span / 2.0 + static_cast<double>(i) * spacing;
+    for (auto segment = size_t{0}; segment + 1u < path.size(); ++segment)
+    {
+      const auto& from = path[segment];
+      const auto& to = path[segment + 1u];
+      const auto along = to - from;
+      const auto horizontal = vm::vec3d{along.x(), along.y(), 0};
+
+      auto offset = vm::vec3d{0, 0, offsetAmount};
+      if (stack == "horizontal")
+      {
+        if (vm::length(horizontal) < 1e-6)
+        {
+          offset = vm::vec3d{offsetAmount, 0, 0};
+        }
+        else
+        {
+          const auto across =
+            vm::normalize(vm::cross(vm::normalize(horizontal), vm::vec3d{0, 0, 1}));
+          offset = across * offsetAmount;
+        }
+      }
+
+      // Overlap the joints slightly so a corner does not open a gap between two runs.
+      const auto direction = vm::normalize(along);
+      const auto extend = direction * (segment + 2u < path.size() ? radius : 0.0);
+      brushSets.push_back(
+        shapes::pipeSegment(from + offset, to + offset + extend, radius, sides));
+    }
+  }
+
+  auto bracketCount = 0;
+  if (withBrackets && bracketSpacing > 0.0)
+  {
+    const auto bracketDepth = args.number("bracket_depth", radius * 0.75);
+    const auto bracketWidth = span + radius * 2.5;
+
+    for (auto segment = size_t{0}; segment + 1u < path.size(); ++segment)
+    {
+      const auto& from = path[segment];
+      const auto& to = path[segment + 1u];
+      const auto length = vm::length(to - from);
+      if (length < 1e-6)
+      {
+        continue;
+      }
+      const auto direction = vm::normalize(to - from);
+      const auto horizontal = vm::vec3d{direction.x(), direction.y(), 0};
+      const auto across = vm::length(horizontal) < 1e-6
+                            ? vm::vec3d{0, 1, 0}
+                            : vm::normalize(vm::cross(vm::normalize(horizontal), vm::vec3d{0, 0, 1}));
+
+      for (auto at = bracketSpacing / 2.0; at < length; at += bracketSpacing)
+      {
+        const auto here = from + direction * at;
+        ++bracketCount;
+        if (stack == "vertical")
+        {
+          brushSets.push_back(shapes::orientedBox(
+            here - across * bracketDepth,
+            here + across * bracketDepth,
+            bracketDepth * 2.0,
+            span + radius * 2.5));
+        }
+        else
+        {
+          brushSets.push_back(shapes::orientedBox(
+            here - across * (bracketWidth / 2.0),
+            here + across * (bracketWidth / 2.0),
+            bracketDepth * 2.0,
+            bracketDepth * 2.0));
+        }
+      }
+    }
+  }
+
+  return finish(
+    context,
+    map,
+    buildBrushes(builder, brushSets, material, "the pipe run"),
+    args,
+    "Build Pipes",
+    QJsonObject{{"pipes", static_cast<int>(count)}, {"brackets", bracketCount}});
+}
+
+/**
+ * A band running round the inside of a room - a dado, a kick plate, a pipe support, a
+ * hazard stripe.
+ *
+ * Real walls are not one flat plane: they have a base, a field and a top, and the joins
+ * between them are where the eye finds scale. One band at waist height does more for a
+ * blank room than any amount of texture resolution, because it gives the wall a size the
+ * player can measure themselves against.
+ *
+ * The band straddles the wall face rather than being offset inside it, so half of it is
+ * buried in the wall and half projects - which means the caller passes the room's own
+ * footprint and does not have to compute an inset outline.
+ */
+QJsonValue buildTrim(McpContext& context, const McpArgs& args)
+{
+  auto& map = context.requireMap();
+  const auto builder = makeBrushBuilder(map);
+  const auto material = args.string("material", map.currentMaterialName());
+
+  auto outline = std::vector<vm::vec3d>{};
+  if (args.has("footprint"))
+  {
+    const auto footprint = parseFootprint(args, "footprint");
+    outline.reserve(footprint.size());
+    for (const auto& point : footprint)
+    {
+      outline.push_back(vm::vec3d{point.x(), point.y(), 0});
+    }
+  }
+  else
+  {
+    outline = args.vec3Array("path");
+  }
+  if (outline.size() < 2u)
+  {
+    throw McpError{"footprint/path: a trim band needs at least two points"};
+  }
+
+  const auto z = args.requireNumber("z");
+  const auto bandHeight = args.number("band_height", 16.0);
+  const auto depth = args.number("depth", 6.0);
+  const auto closed = args.boolean("closed", args.has("footprint"));
+
+  for (auto& point : outline)
+  {
+    point = vm::vec3d{point.x(), point.y(), z};
+  }
+
+  auto brushSets = shapes::BrushSet{};
+  auto skipped = 0;
+
+  if (args.boolean("skip_openings", true))
+  {
+    // Only band the stretches that actually have a wall behind them. A band run blindly
+    // round a footprint marches straight across every doorway, which looks wrong and, at
+    // waist height, physically blocks the opening. Probing for the wall is the same test
+    // the railings use for fall edges.
+    // Sample a little way into the wall, not past it. The band is centred on the wall's
+    // inner face and is `depth` proud of it, so the probe has to clear the band but stay
+    // inside a wall that is typically only 16 units thick.
+    const auto probe = args.number("probe", std::max(depth + 2.0, 8.0));
+    const auto segments = closed ? outline.size() : outline.size() - 1u;
+    for (auto i = size_t{0}; i < segments; ++i)
+    {
+      const auto& from = outline[i];
+      const auto& to = outline[(i + 1u) % outline.size()];
+      const auto along = to - from;
+      const auto length = vm::length(vm::vec3d{along.x(), along.y(), 0});
+      if (length < 1e-6)
+      {
+        continue;
+      }
+      const auto direction = vm::normalize(vm::vec3d{along.x(), along.y(), 0});
+      // Outward is away from the interior. A counter-clockwise footprint keeps its
+      // interior on the left of the direction of travel, so the right-hand normal -
+      // cross(direction, up) - points at the wall.
+      const auto outward = vm::cross(direction, vm::vec3d{0, 0, 1});
+
+      const auto step = 16.0;
+      const auto count = std::max(1, static_cast<int>(std::ceil(length / step)));
+      auto runStart = std::optional<vm::vec3d>{};
+      auto lastSolid = vm::vec3d{};
+
+      for (auto k = 0; k <= count; ++k)
+      {
+        const auto t = static_cast<double>(k) / static_cast<double>(count);
+        const auto here = from + direction * (length * t);
+        const auto sample =
+          vm::vec3d{here.x(), here.y(), z + bandHeight / 2.0} + outward * probe;
+        const auto solid = nav::isSolidAt(map, sample);
+
+        if (solid)
+        {
+          if (!runStart)
+          {
+            runStart = here;
+          }
+          lastSolid = here;
+        }
+        else if (runStart)
+        {
+          if (vm::length(lastSolid - *runStart) > step)
+          {
+            for (auto& piece : shapes::wallAlong(
+                   {*runStart, lastSolid}, bandHeight, depth * 2.0, false))
+            {
+              brushSets.push_back(std::move(piece));
+            }
+          }
+          runStart.reset();
+          ++skipped;
+        }
+      }
+      if (runStart && vm::length(lastSolid - *runStart) > step)
+      {
+        for (auto& piece :
+             shapes::wallAlong({*runStart, lastSolid}, bandHeight, depth * 2.0, false))
+        {
+          brushSets.push_back(std::move(piece));
+        }
+      }
+    }
+  }
+  else
+  {
+    brushSets = shapes::wallAlong(outline, bandHeight, depth * 2.0, closed);
+  }
+
+  if (brushSets.empty())
+  {
+    throw McpError{
+      "no wall was found behind the band anywhere along that outline - check z is inside "
+      "the room's height, or pass skip_openings false to band it regardless"};
+  }
+
+  return finish(
+    context,
+    map,
+    buildBrushes(builder, brushSets, material, "the trim band"),
+    args,
+    "Build Trim",
+    QJsonObject{{"gaps_left_for_openings", skipped}});
+}
+
+QJsonValue buildProp(McpContext& context, const McpArgs& args)
+{
+  auto& map = context.requireMap();
+  const auto builder = makeBrushBuilder(map);
+  const auto material = args.string("material", map.currentMaterialName());
+
+  const auto kindName = args.requireString("kind");
+  const auto kind = props::propKindFromName(kindName);
+
+  auto bounds = vm::bbox3d{};
+  if (const auto explicitBounds = args.optionalBounds("bounds"))
+  {
+    bounds = *explicitBounds;
+  }
+  else
+  {
+    // Sizing a prop by where its feet go and how big it is reads better at the call site
+    // than two opposite corners, because that is how you think about furniture.
+    const auto position = args.requireVec3("position");
+    const auto size = args.requireVec3("size");
+    const auto anchor = args.enumValue("anchor", {"base", "center"}, "base");
+    const auto half = size / 2.0;
+    const auto center = anchor == "base" ? position + vm::vec3d{0, 0, half.z()} : position;
+    bounds = vm::bbox3d{center - half, center + half};
+  }
+  if (args.boolean("snap", false))
+  {
+    bounds = snapBounds(map, bounds);
+  }
+  requireNonDegenerate(bounds, "the prop");
+
+  auto options = props::PropOptions{};
+  options.angle = args.number("angle", 0.0);
+  options.sides = std::max(size_t{3}, args.count("sides", 12u));
+  options.levels = std::max(size_t{2}, args.count("levels", 4u));
+  const auto facing = args.enumValue("facing", {"-x", "+x", "-y", "+y"}, "-y");
+  options.facing = facing == "-x"   ? props::PropFacing::NegX
+                   : facing == "+x" ? props::PropFacing::PosX
+                   : facing == "+y" ? props::PropFacing::PosY
+                                    : props::PropFacing::NegY;
+
+  auto brushSets = props::buildProp(kind, bounds, options);
+
+  return finish(
+    context,
+    map,
+    buildBrushes(builder, brushSets, material, "the " + kindName),
+    args,
+    "Build " + kindName,
+    QJsonObject{{"kind", toQString(kindName)}, {"bounds", toJson(bounds)}});
+}
+
 QJsonValue buildCatwalk(McpContext& context, const McpArgs& args)
 {
   auto& map = context.requireMap();
@@ -685,6 +1000,39 @@ void registerArchitectureCommands(McpCommandRegistry& registry)
      "position | positions | along, height?, radius?, style?, sides?, base?, capital?, "
      "material?, snap?, uv?, collide?, joint_tolerance?, collide_limit?, min_length?"},
     buildColumn);
+
+  registry.add(
+    {"build.prop",
+     "Build a piece of low-resolution furniture filling a box: table, bench, block, "
+     "shelf, drum, tank, cabinet, bin, panel, saw, hook, trolley. Architecture makes a "
+     "room; props make it a place - the work surfaces, racks and machines are what say "
+     "what happens here and let the player name the room, and a room with a name is a "
+     "landmark they can navigate by",
+     "kind, bounds | position, size?, anchor?, angle?, facing?, sides?, levels?, "
+     "material?, group?, snap?, uv?, collide?, joint_tolerance?, collide_limit?, "
+     "min_length?"},
+    buildProp);
+
+  registry.add(
+    {"build.pipes",
+     "Run a bundle of parallel pipes along a path, with brackets at intervals. Services "
+     "on display are the single cheapest way to make an industrial interior stop reading "
+     "as an empty box - they give a wall a datum, a rhythm and something for light to "
+     "catch",
+     "path, count?, radius?, sides?, spacing?, stack?, brackets?, bracket_spacing?, "
+     "bracket_depth?, material?, group?, snap?, uv?, collide?, joint_tolerance?, "
+     "collide_limit?, min_length?"},
+    buildPipes);
+
+  registry.add(
+    {"build.trim",
+     "Run a band round the inside of a room at a given height - a dado, a kick plate, a "
+     "pipe support, a hazard stripe. Pass the room's own footprint; the band straddles "
+     "the wall face so half is buried and half projects. A blank wall has no scale until "
+     "something horizontal crosses it",
+     "footprint | path, z, band_height?, depth?, closed?, skip_openings?, probe?, material?, group?, snap?, uv?, "
+     "collide?, joint_tolerance?, collide_limit?, min_length?"},
+    buildTrim);
 
   registry.add(
     {"build.catwalk",

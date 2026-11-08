@@ -471,7 +471,11 @@ TOOLS: list[dict[str, Any]] = [
         "select",
         "select",
         "Change the selection. Most editing tools act on it. Accepts the same filters as "
-        "query_nodes, plus face selection by material or by facing direction.",
+        "query_nodes, plus face selection by material or by facing direction. With action "
+        "'faces', 'material', 'facing', 'ids' and 'bounds' all narrow together - but "
+        "'material' on its own selects that material's faces across the WHOLE map, which "
+        "is right for a material sweep and disastrous otherwise, so pass 'ids' or 'bounds' "
+        "whenever you mean a few brushes.",
         dict(
             NODE_FILTER,
             action={
@@ -491,7 +495,11 @@ TOOLS: list[dict[str, Any]] = [
             },
             mode={"type": "string", "enum": ["replace", "add", "remove"]},
             ids={"type": "array", "items": {"type": "integer"}},
-            bounds=dict(BOUNDS, description="For touching/contained."),
+            bounds=dict(
+                BOUNDS,
+                description="For touching/contained, and to narrow a face selection to "
+                "the brushes meeting this box.",
+            ),
             remove_originals={"type": "boolean"},
             faces={
                 "type": "array",
@@ -806,6 +814,15 @@ TOOLS: list[dict[str, Any]] = [
                 "description": "The direction you walk through the doorway.",
             },
             "anchor": {"type": "string", "enum": ["base", "center"]},
+            "clear": {
+                "type": "number",
+                "description": "How far past the wall the cut reaches on both sides "
+                "(default 16). An opening is a hole a player walks through, so trim, a "
+                "dado or a pipe run that projects from the wall face has to go with it - "
+                "cutting only the wall's own thickness leaves the projecting half as a "
+                "bar across the doorway at knee height. It cannot eat anything else: the "
+                "cut is still only as wide and tall as the opening.",
+            },
             "materials": MATERIALS,
             "snap": {"type": "boolean"},
         },
@@ -960,6 +977,106 @@ TOOLS: list[dict[str, Any]] = [
             },
             "limit": {"type": "integer", "minimum": 1},
         },
+    ),
+    tool(
+        "query_leaks",
+        "query.leaks",
+        "Check the map is watertight by flooding the empty space from outside and seeing "
+        "whether it gets in. Pass 'from' (a point inside the level) to trace the route the "
+        "void takes to escape - where that path crosses what should be a wall is the hole. "
+        "A leak is invisible from inside and fatal to the compile.",
+        {
+            "from": dict(VEC3, description="A point inside the level, to trace from."),
+            "cell_size": {"type": "number", "description": "Sampling size; 16 by default. Must not exceed the thinnest wall."},
+            "region": dict(BOUNDS, description="Limit the sampled volume."),
+        },
+    ),
+    tool(
+        "build_prop",
+        "build.prop",
+        "Build a piece of low-resolution furniture filling a box: table, bench, block, "
+        "shelf, drum, tank, cabinet, bin, panel, saw, hook, trolley. Architecture makes a "
+        "room; props make it a place - and the right props make it nameable, which is how "
+        "a player navigates. Much of the Half-Life texture set is made for objects rather "
+        "than surfaces (+0FUSEBOX, LAB1_PANEL*, OUT_BOX2*, C3A1_CRATE*); props nearly "
+        "always want uv 'fit', because a wall-scale material on table-scale geometry "
+        "renders as noise.",
+        {
+            "kind": {
+                "type": "string",
+                "enum": ["table", "bench", "block", "shelf", "drum", "tank",
+                         "cabinet", "bin", "panel", "saw", "hook", "trolley"],
+            },
+            "bounds": dict(BOUNDS, description="The box the prop fills."),
+            "position": dict(VEC3, description="Or where it stands, with 'size'."),
+            "size": dict(VEC3, description="Extent around 'position'."),
+            "anchor": {"type": "string", "enum": ["base", "center"]},
+            "angle": {
+                "type": "number",
+                "description": "Rotation in degrees. Scattering props off the grid is most "
+                "of what makes a room look used rather than arranged.",
+            },
+            "facing": {
+                "type": "string",
+                "enum": ["-x", "+x", "-y", "+y"],
+                "description": "Which way a cabinet or panel presents its face.",
+            },
+            "sides": {"type": "integer", "minimum": 3},
+            "levels": {"type": "integer", "minimum": 2},
+            "material": {"type": "string"},
+            "group": {"type": "string"},
+            "uv": {"type": "string", "enum": ["keep", "fit", "align"]},
+        },
+        required=["kind"],
+    ),
+    tool(
+        "build_trim",
+        "build.trim",
+        "Run a band round the inside of a room at a height - a dado, kick plate, pipe "
+        "support or hazard stripe. Pass the room's own footprint; the band straddles the "
+        "wall face so half is buried and half projects. A blank wall has no scale until "
+        "something horizontal crosses it, which is why this is the cheapest fix for a room "
+        "that reads as an empty box.",
+        {
+            "footprint": {"type": "object", "description": "Same shape build_room takes."},
+            "path": {"type": "array", "items": VEC3, "description": "Or an open polyline."},
+            "z": {"type": "number", "description": "Height of the band's base."},
+            "band_height": {"type": "number"},
+            "depth": {"type": "number", "description": "How far it projects from the wall."},
+            "closed": {"type": "boolean"},
+            "skip_openings": {
+                "type": "boolean",
+                "description": "Leave gaps where there is no wall behind the band, so it "
+                "does not run across doorways and block them. On by default; check "
+                "'gaps_left_for_openings' in the response.",
+            },
+            "probe": {"type": "number"},
+            "material": {"type": "string"},
+            "group": {"type": "string"},
+        },
+        required=["z"],
+    ),
+    tool(
+        "build_pipes",
+        "build.pipes",
+        "Run a bundle of parallel pipes along a path, with brackets at intervals. Services "
+        "on display are the signature of industrial space: they give a wall a datum, the "
+        "brackets give it a rhythm, and round forms catch light differently from the flat "
+        "wall behind. Works for vertical drops as well as horizontal runs.",
+        {
+            "path": {"type": "array", "items": VEC3},
+            "count": {"type": "integer", "minimum": 1},
+            "radius": {"type": "number"},
+            "sides": {"type": "integer", "minimum": 3},
+            "spacing": {"type": "number"},
+            "stack": {"type": "string", "enum": ["vertical", "horizontal"]},
+            "brackets": {"type": "boolean"},
+            "bracket_spacing": {"type": "number"},
+            "bracket_depth": {"type": "number"},
+            "material": {"type": "string"},
+            "group": {"type": "string"},
+        },
+        required=["path"],
     ),
     tool(
         "query_validate",
@@ -1586,7 +1703,7 @@ TOOLS: list[dict[str, Any]] = [
 COLLIDE_COMMANDS = {
     "build.room", "build.hallway", "build.connect", "build.stairs", "build.wall",
     "build.arch", "build.vault", "build.roof", "build.column", "build.catwalk",
-    "brush.create", "design.bays",
+    "brush.create", "design.bays", "build.trim", "build.pipes", "build.prop",
 }
 COLLIDE_PROPERTIES = {
     "collide": {
@@ -1616,6 +1733,33 @@ COLLIDE_PROPERTIES = {
 for _t in TOOLS:
     if _t.get("command") in COLLIDE_COMMANDS:
         _t["inputSchema"]["properties"].update(COLLIDE_PROPERTIES)
+
+# prefab_place takes the same policy plus its own material remapping.
+_prefab = next((t for t in TOOLS if t.get("command") == "prefab.place"), None)
+if _prefab is not None:
+    _prefab["inputSchema"]["properties"].update({
+        "collide": COLLIDE_PROPERTIES["collide"],
+        "joint_tolerance": COLLIDE_PROPERTIES["joint_tolerance"],
+        "remap_materials": {
+            "type": "boolean",
+            "description": (
+                "Point faces whose material the map cannot resolve at one of the same "
+                "name under a loaded collection. On by default: prefabs name materials "
+                "bare, and without this they arrive as featureless grey geometry."
+            ),
+        },
+    })
+
+_entity = next((t for t in TOOLS if t.get("command") == "entity.create"), None)
+if _entity is not None:
+    _entity["inputSchema"]["properties"]["tool_material"] = {
+        "type": "string",
+        "description": (
+            "Material for the brushes of an invisible brush entity. Defaults by "
+            "classname: SKIP for trigger_*, CLIP for func_ladder and func_monsterclip. "
+            "Pass an empty string to keep the brushes' own materials."
+        ),
+    }
 
 TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
 

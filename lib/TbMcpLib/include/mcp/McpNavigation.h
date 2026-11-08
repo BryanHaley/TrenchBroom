@@ -204,6 +204,37 @@ public:
   void invalidate();
 };
 
+/** Where the sealed interior of the map opens onto the void outside it. */
+struct LeakResult
+{
+  bool sealed = true;
+  /** Interior standing positions that the outside can reach. */
+  std::vector<vm::vec3d> leakPoints;
+  size_t leakingSpans = 0;
+  /**
+   * The route the void takes to get in, from an interior point out to open air. Where it
+   * crosses the shell is the hole - which is the only part of a leak report anyone can
+   * act on.
+   */
+  std::vector<vm::vec3d> escapePath;
+};
+
+/**
+ * Finds holes in the shell by flooding the empty space from outside the map and seeing
+ * whether it gets in.
+ *
+ * A Quake-style map has to be watertight: the interior must not connect to the void, or
+ * the compiler cannot decide what is inside and the level leaks light and geometry. The
+ * gaps that cause it are rarely visible from inside - they are usually a wall that stops
+ * short, or a carve that went one brush too far - so they need to be searched for rather
+ * than looked for.
+ */
+LeakResult findLeaks(
+  mdl::Map& map,
+  const NavParams& params,
+  const vm::bbox3d& region,
+  const std::optional<vm::vec3d>& traceFrom = std::nullopt);
+
 /**
  * Probes of the solid geometry in one vertical column. The builders use these to ask what
  * is actually next to the thing they are about to build - whether a deck edge has a wall

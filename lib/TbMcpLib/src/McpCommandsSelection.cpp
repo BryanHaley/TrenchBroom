@@ -35,6 +35,7 @@
 #include "mdl/Map_Selection.h"
 #include "mdl/Node.h"
 #include "mdl/Selection.h"
+#include "mdl/WorldNode.h"
 
 #include "vm/vec.h"
 
@@ -82,13 +83,53 @@ std::optional<vm::vec3d> directionFromName(const std::string& name)
   return std::nullopt;
 }
 
-std::vector<mdl::BrushNode*> brushesToConsider(
-  McpContext& context, mdl::Map& map, const McpArgs& args)
+std::vector<mdl::BrushNode*> allBrushes(mdl::Map& map)
 {
+  auto result = std::vector<mdl::BrushNode*>{};
+  const auto collect = [&](auto&& self, mdl::Node& node) -> void {
+    if (auto* brushNode = dynamic_cast<mdl::BrushNode*>(&node))
+    {
+      result.push_back(brushNode);
+      return;
+    }
+    for (auto* child : node.children())
+    {
+      self(self, *child);
+    }
+  };
+  collect(collect, map.worldNode());
+  return result;
+}
+
+/**
+ * Which brushes a face filter runs over. "ids" and "bounds" both narrow it, and they have
+ * to: a face filter that quietly ignores them is far worse than one that errors, because
+ * "retexture these two brushes" silently becomes "retexture every face in the map with
+ * this material" - which looks like it worked until you look at the level.
+ *
+ * With nothing to narrow by, a filter that can stand on its own map-wide (a material) runs
+ * over the whole map, while one that cannot (a direction) runs over the selection.
+ */
+std::vector<mdl::BrushNode*> brushesToConsider(
+  McpContext& context, mdl::Map& map, const McpArgs& args, const bool allWhenUnfiltered)
+{
+  if (const auto bounds = args.optionalBounds("bounds"))
+  {
+    auto result = std::vector<mdl::BrushNode*>{};
+    for (auto* brushNode : allBrushes(map))
+    {
+      if (brushNode->brush().bounds().intersects(*bounds))
+      {
+        result.push_back(brushNode);
+      }
+    }
+    return result;
+  }
+
   const auto ids = args.idArray("ids");
   if (ids.empty())
   {
-    return map.selection().allBrushes();
+    return allWhenUnfiltered ? allBrushes(map) : map.selection().allBrushes();
   }
 
   auto result = std::vector<mdl::BrushNode*>{};
@@ -132,44 +173,60 @@ std::vector<mdl::BrushFaceHandle> facesFromArgs(
     handles.emplace_back(brushNode, faceIndex);
   }
 
-  if (const auto facing = args.optionalString("facing"))
+  const auto facing = args.optionalString("facing");
+  const auto material = args.optionalString("material");
+  if (!facing && !material)
   {
-    const auto tolerance = args.number("tolerance", 0.01);
-    const auto wantsSides = *facing == "horizontal" || *facing == "side";
+    return handles;
+  }
 
-    auto direction = vm::vec3d{0, 0, 1};
-    if (!wantsSides)
+  // Every filter that is present has to hold at once. Treating them as alternatives is how
+  // "the up-facing sides of these five brushes" turns into "every up-facing side in the
+  // map, plus every face with this material".
+  const auto tolerance = args.number("tolerance", 0.01);
+  const auto wantsSides = facing && (*facing == "horizontal" || *facing == "side");
+
+  auto direction = vm::vec3d{0, 0, 1};
+  if (facing && !wantsSides)
+  {
+    if (const auto named = directionFromName(*facing))
     {
-      if (const auto named = directionFromName(*facing))
-      {
-        direction = *named;
-      }
-      else if (const auto explicitDirection = args.optionalVec3("facing_vector"))
-      {
-        direction = vm::normalize(*explicitDirection);
-      }
-      else
-      {
-        throwMcpError(
-          "facing: \"{}\" is not a direction I know - use up, down, north, south, east, "
-          "west, side, or pass facing_vector",
-          *facing);
-      }
+      direction = *named;
     }
-
-    for (auto* brushNode : brushesToConsider(context, map, args))
+    else if (const auto explicitDirection = args.optionalVec3("facing_vector"))
     {
-      const auto& brush = brushNode->brush();
-      for (size_t i = 0u; i < brush.faceCount(); ++i)
+      direction = vm::normalize(*explicitDirection);
+    }
+    else
+    {
+      throwMcpError(
+        "facing: \"{}\" is not a direction I know - use up, down, north, south, east, "
+        "west, side, or pass facing_vector",
+        *facing);
+    }
+  }
+
+  for (auto* brushNode : brushesToConsider(context, map, args, material.has_value()))
+  {
+    const auto& brush = brushNode->brush();
+    for (size_t i = 0u; i < brush.faceCount(); ++i)
+    {
+      const auto& face = brush.face(i);
+      if (facing)
       {
-        const auto& normal = brush.face(i).normal();
+        const auto& normal = face.normal();
         const auto matches = wantsSides ? std::abs(normal.z()) < 0.5
                                         : vm::dot(normal, direction) >= 1.0 - tolerance;
-        if (matches)
+        if (!matches)
         {
-          handles.emplace_back(brushNode, i);
+          continue;
         }
       }
+      if (material && face.materialName() != *material)
+      {
+        continue;
+      }
+      handles.emplace_back(brushNode, i);
     }
   }
 
@@ -289,7 +346,10 @@ QJsonValue select(McpContext& context, const McpArgs& args)
     {
       mdl::convertToFaceSelection(map);
     }
-    else if (const auto material = args.optionalString("material"))
+    else if (
+      const auto material = args.optionalString("material");
+      material && !args.has("ids") && !args.has("bounds") && !args.has("facing")
+      && !args.has("faces"))
     {
       replaceSelection();
       mdl::selectBrushFacesWithMaterial(map, *material);
@@ -358,7 +418,9 @@ void registerSelectionCommands(McpCommandRegistry& registry)
   registry.add(
     {"select",
      "Change the selection: everything, nothing, specific ids, a query, faces by "
-     "material or facing direction, or objects touching a box",
+     "material or facing direction, or objects touching a box. With action \"faces\", "
+     "\"material\", \"facing\", \"ids\" and \"bounds\" all narrow together, so pass ids or "
+     "bounds whenever you mean a few brushes rather than the whole map",
      "action?, mode?, ids?, faces?, material?, facing?, bounds?, plus any query.nodes "
      "filter"},
     select);

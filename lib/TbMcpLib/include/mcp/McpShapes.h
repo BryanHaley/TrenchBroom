@@ -125,6 +125,16 @@ BrushSet wallAlong(
 /** A flat deck following a polyline, `width` wide and centred on the path. */
 BrushSet deckAlong(const std::vector<vm::vec3d>& path, double width, double thickness);
 
+/**
+ * One length of pipe, as an n-sided prism swept from `from` to `to`.
+ *
+ * Built as the convex hull of two rings of points, so it follows any direction including
+ * vertical drops - which is what a services run needs, since pipes turn corners and go up
+ * walls. Six or eight sides reads as round at Quake scale.
+ */
+BrushPoints pipeSegment(
+  const vm::vec3d& from, const vm::vec3d& to, double radius, size_t sides);
+
 /** Posts, a top rail and optionally a mid rail along a polyline. */
 BrushSet railingAlong(
   const std::vector<vm::vec3d>& path,

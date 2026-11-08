@@ -185,8 +185,25 @@ struct CollisionReport
  * `jointTolerance` is how close to an end of the new brush an overlap may reach and still
  * count as a joint rather than a penetration; a wall thickness is the natural value.
  */
+/**
+ * The extents, along `axis`, of the physical brushes overlapping `volume`, merged into
+ * runs from low to high.
+ *
+ * This is how a corridor finds the walls it has to pierce. Sampling points along the
+ * centre line cannot do it, because a connection that has already been cut leaves nothing
+ * solid on that line to find - so re-running the command would build a corridor the whole
+ * way and bury it inside the rooms. Reading the brushes still sees the jambs and the
+ * lintel beside the opening, so it gives the same answer whether the opening is there yet
+ * or not.
+ */
+std::vector<std::pair<double, double>> obstructionRuns(
+  mdl::Map& map, const vm::bbox3d& volume, size_t axis);
+
 CollisionReport findCollisions(
-  mdl::Map& map, const std::vector<mdl::Brush>& candidates, double jointTolerance = 16.0);
+  mdl::Map& map,
+  const std::vector<mdl::Brush>& candidates,
+  double jointTolerance = 16.0,
+  const std::vector<const mdl::Node*>& exclude = {});
 
 /**
  * Applies the caller's `collide` policy to freshly built geometry, before it is added.

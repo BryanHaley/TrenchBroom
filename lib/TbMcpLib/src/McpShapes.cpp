@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace tb::mcp::shapes
 {
@@ -541,6 +542,36 @@ BrushSet deckAlong(
       thickness));
   }
   return result;
+}
+
+BrushPoints pipeSegment(
+  const vm::vec3d& from, const vm::vec3d& to, const double radius, const size_t sides)
+{
+  const auto along = to - from;
+  if (vm::length(along) < 1e-6 || sides < 3u)
+  {
+    throw McpError{"a pipe segment needs two distinct points and at least three sides"};
+  }
+  const auto direction = vm::normalize(along);
+
+  // Any vector not parallel to the run will do to start the cross-section frame; pick the
+  // one that is furthest from parallel so a vertical drop is as well behaved as a
+  // horizontal run.
+  const auto reference =
+    std::abs(direction.z()) > 0.9 ? vm::vec3d{1, 0, 0} : vm::vec3d{0, 0, 1};
+  const auto u = vm::normalize(vm::cross(direction, reference));
+  const auto v = vm::cross(direction, u);
+
+  auto points = BrushPoints{};
+  for (auto i = size_t{0}; i < sides; ++i)
+  {
+    const auto angle =
+      2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(sides);
+    const auto offset = u * (std::cos(angle) * radius) + v * (std::sin(angle) * radius);
+    points.push_back(from + offset);
+    points.push_back(to + offset);
+  }
+  return points;
 }
 
 BrushSet railingAlong(
