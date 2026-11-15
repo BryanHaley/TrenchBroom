@@ -175,12 +175,24 @@ std::vector<std::string> dotAccessNames(const std::vector<CompletionToken>& toke
 
 using KeyTypes = kdl::flat_map<std::string, el::ValueType>;
 
+// only names can follow a dot, and the values of entity properties are strings
+KeyTypes propertyKeyTypes(const std::vector<std::string>& propertyKeys)
+{
+  return propertyKeys | std::views::filter(el::isName)
+         | std::views::transform(
+           [](const auto& key) { return std::pair{key, el::ValueType::String}; })
+         | kdl::ranges::to<kdl::flat_map>();
+}
+
 /**
  * Returns the keys of a value of the given type that is stored under the given name, and
  * the types of their values. The keys of a lazy map depend on what it represents, so they
  * are looked up by its name.
  */
-KeyTypes keyTypes(const std::string& name, const el::ValueType type)
+KeyTypes keyTypes(
+  const std::string& name,
+  const el::ValueType type,
+  const std::vector<std::string>& propertyKeys)
 {
   switch (type)
   {
@@ -196,7 +208,15 @@ KeyTypes keyTypes(const std::string& name, const el::ValueType type)
       {"max", el::ValueType::Vec3},
     };
   case el::ValueType::LazyMap:
-    return name == "entity" ? entityFieldTypes() : KeyTypes{};
+    if (name == "entity")
+    {
+      return entityFieldTypes();
+    }
+    if (name == "properties")
+    {
+      return propertyKeyTypes(propertyKeys);
+    }
+    return KeyTypes{};
   default:
     return KeyTypes{};
   }
@@ -206,7 +226,8 @@ KeyTypes keyTypes(const std::string& name, const el::ValueType type)
  * Returns the keys of the value that the given chain of dot accesses refers to, which
  * begins with a field, or nothing if they are unknown.
  */
-std::vector<std::string> dotAccessKeys(const std::vector<std::string>& names)
+std::vector<std::string> dotAccessKeys(
+  const std::vector<std::string>& names, const std::vector<std::string>& propertyKeys)
 {
   auto keys =
     queryFields()
@@ -222,7 +243,7 @@ std::vector<std::string> dotAccessKeys(const std::vector<std::string>& names)
     {
       return {};
     }
-    keys = keyTypes(name, iKey->second);
+    keys = keyTypes(name, iKey->second, propertyKeys);
   }
 
   return keys.keys();
@@ -267,7 +288,8 @@ std::vector<std::string> builtinFunctionNames(const el::FunctionNotation notatio
 
 // see completeQuery's doc comment for which words are offered where; `text` is the text
 // before the name at the cursor
-std::vector<std::string> completionWords(const std::string_view text)
+std::vector<std::string> completionWords(
+  const std::string_view text, const std::vector<std::string>& propertyKeys)
 {
   const auto tokens = tokenizeBeforeName(text);
   if (!tokens)
@@ -284,8 +306,9 @@ std::vector<std::string> completionWords(const std::string_view text)
   if (const auto names = dotAccessNames(*tokens); !names.empty())
   {
     // any name can follow a dot, but which keys are useful depends on the value
-    return parseWithWord(text, "x", *closers).is_success() ? dotAccessKeys(names)
-                                                           : std::vector<std::string>{};
+    return parseWithWord(text, "x", *closers).is_success()
+             ? dotAccessKeys(names, propertyKeys)
+             : std::vector<std::string>{};
   }
 
   if (isTypeNamePosition(text, *closers))
@@ -324,7 +347,9 @@ std::vector<std::string> completionWords(const std::string_view text)
 kdl_reflect_impl(QueryCompletion);
 
 QueryCompletion completeQuery(
-  const std::string_view inputText, const size_t cursorPosition)
+  const std::string_view inputText,
+  const size_t cursorPosition,
+  const std::vector<std::string>& propertyKeys)
 {
   contract_pre(cursorPosition <= inputText.size());
 
@@ -341,8 +366,8 @@ QueryCompletion completeQuery(
     return kdl::ci::str_is_prefix(word, prefix);
   };
 
-  auto words = completionWords(inputText.substr(0, start)) | std::views::filter(isPrefix)
-               | kdl::ranges::to<std::vector>();
+  auto words = completionWords(inputText.substr(0, start), propertyKeys)
+               | std::views::filter(isPrefix) | kdl::ranges::to<std::vector>();
   std::ranges::sort(words, kdl::ci::string_less{});
 
   return {start, end, std::move(words)};
