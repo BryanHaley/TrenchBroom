@@ -123,9 +123,37 @@ TEST_CASE("QueryCompletion")
       CHECK(completeQueryAtCursor(inputText).words == expectedWords);
     }
 
-    SECTION("nothing is offered after a dot")
+    SECTION("after a dot, the keys of the value before it are offered")
     {
-      const auto inputText = GENERATE("classname.$"sv, "properties.t$"sv);
+      const auto [inputText, expectedWords] = GENERATE(table<std::string, Words>({
+        {"center.$", {"x", "y", "z"}},
+        {"normal.y$", {"y"}},
+        {"center . $", {"x", "y", "z"}},
+        {"bounds.$", {"max", "min"}},
+        {"bounds.min.$", {"x", "y", "z"}},
+        {"entity.$", {"classname", "properties"}},
+        {"entity.c$", {"classname"}},
+        {"!(center.$", {"x", "y", "z"}},
+        {"classname is 'light' && bounds.max.z$", {"z"}},
+      }));
+      CAPTURE(inputText);
+
+      CHECK(completeQueryAtCursor(inputText).words == expectedWords);
+    }
+
+    SECTION("after a dot, nothing is offered if the keys of the value are unknown")
+    {
+      const auto inputText = GENERATE(
+        "classname.$"sv,
+        "properties.t$"sv,
+        "center.x.$"sv,
+        "bounds.mid.$"sv,
+        "foo.$"sv,
+        "vec(1, 2, 3).$"sv,
+        "vec(1, 2, 3).x.$"sv,
+        "properties['a'].$"sv,
+        "classname center.$"sv,
+        "{center.$"sv);
       CAPTURE(inputText);
 
       CHECK(completeQueryAtCursor(inputText).words.empty());

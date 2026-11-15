@@ -26,10 +26,12 @@
 #include "el/ParseExpression.h"
 #include "el/ParseMode.h"
 #include "el/Parser.h"
+#include "ql/EntityNodeLazyMap.h"
 #include "ql/Query.h"
 #include "ql/QueryDomainInference.h"
 
 #include "kd/contracts.h"
+#include "kd/flat_map.h"
 #include "kd/ranges/concat_view.h"
 #include "kd/ranges/to.h"
 #include "kd/reflection_impl.h"
@@ -152,6 +154,81 @@ std::optional<std::string> closingBrackets(const std::vector<CompletionToken>& t
 }
 
 /**
+ * Returns the names in the chain of dot accesses that the given tokens end with, such as
+ * `bounds` and `min` for `bounds.min.`. Returns nothing if the tokens don't end with a
+ * dot, or if the chain doesn't begin with a name, as in `vec(0, 0, 0).x.`.
+ */
+std::vector<std::string> dotAccessNames(const std::vector<CompletionToken>& tokens)
+{
+  auto names = std::vector<std::string>{};
+  auto i = tokens.size();
+  while (i >= 2 && tokens[i - 1].type == el::ElToken::Dot
+         && tokens[i - 2].type == el::ElToken::Name)
+  {
+    names.insert(names.begin(), tokens[i - 2].data);
+    i -= 2;
+  }
+
+  return i == 0 || tokens[i - 1].type != el::ElToken::Dot ? names
+                                                          : std::vector<std::string>{};
+}
+
+using KeyTypes = kdl::flat_map<std::string, el::ValueType>;
+
+/**
+ * Returns the keys of a value of the given type that is stored under the given name, and
+ * the types of their values. The keys of a lazy map depend on what it represents, so they
+ * are looked up by its name.
+ */
+KeyTypes keyTypes(const std::string& name, const el::ValueType type)
+{
+  switch (type)
+  {
+  case el::ValueType::Vec3:
+    return KeyTypes{
+      {"x", el::ValueType::Number},
+      {"y", el::ValueType::Number},
+      {"z", el::ValueType::Number},
+    };
+  case el::ValueType::BBox:
+    return KeyTypes{
+      {"min", el::ValueType::Vec3},
+      {"max", el::ValueType::Vec3},
+    };
+  case el::ValueType::LazyMap:
+    return name == "entity" ? entityFieldTypes() : KeyTypes{};
+  default:
+    return KeyTypes{};
+  }
+}
+
+/**
+ * Returns the keys of the value that the given chain of dot accesses refers to, which
+ * begins with a field, or nothing if they are unknown.
+ */
+std::vector<std::string> dotAccessKeys(const std::vector<std::string>& names)
+{
+  auto keys =
+    queryFields()
+    | std::views::transform(kdl::unpack([](const auto& fieldName, const auto& field) {
+        return std::pair{fieldName, field.valueType};
+      }))
+    | kdl::ranges::to<kdl::flat_map>();
+
+  for (const auto& name : names)
+  {
+    const auto iKey = keys.find(name);
+    if (iKey == keys.end())
+    {
+      return {};
+    }
+    keys = keyTypes(name, iKey->second);
+  }
+
+  return keys.keys();
+}
+
+/**
  * Parses `text` followed by `word` and `closers`, which close the brackets left open in
  * `text`. If `word` completes a term, this succeeds exactly if `text` followed by `word`
  * is the beginning of a valid expression, since a bracket is the only construct that is
@@ -202,6 +279,13 @@ std::vector<std::string> completionWords(const std::string_view text)
   if (!closers)
   {
     return {};
+  }
+
+  if (const auto names = dotAccessNames(*tokens); !names.empty())
+  {
+    // any name can follow a dot, but which keys are useful depends on the value
+    return parseWithWord(text, "x", *closers).is_success() ? dotAccessKeys(names)
+                                                           : std::vector<std::string>{};
   }
 
   if (isTypeNamePosition(text, *closers))
