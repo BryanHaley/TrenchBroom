@@ -403,12 +403,16 @@ int main(int argc, char* argv[])
   installFileEventFilter(*appController);
 #endif
 
-  appController->askForAutoUpdates();
-  appController->triggerAutoUpdateCheck();
-
   auto commandLine = QCommandLineParser{};
   parseCommandLine(commandLine);
+
+  // Start the command server before anything that can block on the UI. askForAutoUpdates
+  // opens a modal dialog on the first run, and an agent connecting while it sits there
+  // would find nothing listening.
   startMcpServer(*appController, commandLine);
+
+  appController->askForAutoUpdates();
+  appController->triggerAutoUpdateCheck();
 
   if (!openFiles(*appController, commandLine.positionalArguments()))
   {
